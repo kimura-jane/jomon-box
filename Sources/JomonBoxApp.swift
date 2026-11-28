@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import JavaScriptCore
 
 @main
 struct JomonBoxApp: App {
@@ -32,12 +33,14 @@ struct ContentView: View {
                 }
                 Section("開発診断") {
                     Button("Python・yt-dlp 診断") {
-                        diagnostic = JBPythonProbe()
+                        diagnostic = runDiagnostics()
                     }
+                    .accessibilityIdentifier("runDiagnostics")
                     if !diagnostic.isEmpty {
                         Text(diagnostic)
                             .font(.system(.footnote, design: .monospaced))
                             .textSelection(.enabled)
+                            .accessibilityIdentifier("diagnosticOutput")
                     }
                 }
                 Section("保存済み") {
@@ -53,6 +56,20 @@ struct ContentView: View {
             .navigationTitle("JOMON BOX")
             .onAppear { refresh() }
         }
+    }
+    private func runDiagnostics() -> String {
+        let python = JBPythonProbe()
+        var result = (try? JSONSerialization.jsonObject(with: Data(python.utf8))) as? [String: Any] ?? ["bridge_error": python]
+        // Evaluate a fixed, local script only. This is NOT an yt-dlp provider.
+        if let context = JSContext() {
+            let value = context.evaluateScript("[1, 2, 3].map(x => x * 7).join(',')")
+            result["javascriptcore"] = context.exception == nil && value?.toString() == "7,14,21"
+        } else {
+            result["javascriptcore"] = false
+        }
+        result["yt_dlp_javascript_connected"] = false
+        let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? python
     }
     private func refresh() {
         items = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter {

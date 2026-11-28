@@ -7,7 +7,9 @@ def probe():
         import ssl
         result["ssl"] = True
         result["openssl"] = ssl.OPENSSL_VERSION
-        result["ssl_context"] = bool(ssl.create_default_context())
+        context = ssl.create_default_context()
+        result["ssl_context"] = bool(context)
+        result["ssl_ca_count"] = context.cert_store_stats()["x509_ca"]
     except Exception as exc:
         result["ssl"] = False
         result["ssl_error"] = repr(exc)

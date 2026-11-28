@@ -14,6 +14,7 @@ NSString *JBPythonProbe(void) {
     if (![NSThread isMainThread]) return @"Python probe must run on the main thread.";
     static BOOL attempted = NO;
     static NSString *failure = nil;
+    if (failure) return failure;
     if (!Py_IsInitialized()) {
         if (attempted) return failure ?: @"Python initialization failed.";
         attempted = YES;

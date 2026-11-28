@@ -26,5 +26,9 @@ workflows:
           test -f "$app/app/probe.py"
           test -f "$app/app/yt_dlp/__init__.py"
           find "$app/python/lib/python3.14/lib-dynload" -name '_ssl*.fwork' | grep .
+      - name: Run offline iOS simulator diagnostics
+        script: |
+          bash Scripts/test-simulator.sh
     artifacts:
       - build/Build/Products/Debug-iphoneos/*.app
+      - build-simulator/Diagnostics.xcresult

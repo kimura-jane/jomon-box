@@ -8,6 +8,7 @@ targets:
     platform: iOS
     sources: [Sources]
     dependencies:
+      - sdk: JavaScriptCore.framework
       - framework: Vendor/Python.xcframework
         embed: true
         codeSign: true
@@ -29,3 +30,23 @@ targets:
         HEADER_SEARCH_PATHS: "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER: NO
+  JomonBoxUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: JomonBox
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.jomonkusama.jomonbox.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+schemes:
+  JomonBox:
+    build:
+      targets:
+        JomonBox: all
+        JomonBoxUITests: [test]
+    test:
+      targets:
+        - JomonBoxUITests
