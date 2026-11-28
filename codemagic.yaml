@@ -1,17 +1,30 @@
 workflows:
   ios-prototype:
-    name: JOMON BOX unsigned build check
+    name: JOMON BOX unsigned Python build check
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
       xcode: latest
+      python: 3.12
     scripts:
+      - name: Prepare pinned iOS Python and yt-dlp
+        script: |
+          bash Scripts/prepare-python.sh
       - name: Generate project
         script: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-      - name: Compile without signing
+      - name: Compile without app signing
         script: |
-          xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify bundle contents
+        script: |
+          set -e
+          app=build/Build/Products/Debug-iphoneos/JomonBox.app
+          test -d "$app/Frameworks/Python.framework"
+          test -d "$app/python/lib/python3.14/encodings"
+          test -f "$app/app/probe.py"
+          test -f "$app/app/yt_dlp/__init__.py"
+          find "$app/python/lib/python3.14/lib-dynload" -name '_ssl*.fwork' | grep .
     artifacts:
       - build/Build/Products/Debug-iphoneos/*.app

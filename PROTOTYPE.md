@@ -1,6 +1,6 @@
-# JOMON BOX 0.1.0
-Initial native iOS compile and direct-media test. Only download media you have permission to save.
-This is not yet a yt-dlp integration. YouTube, X, TikTok and Instagram page extraction, Python embedding, audio extraction, background playback, playlists and share extension are not implemented.
-Codemagic workflow is unsigned and cannot be installed on a physical device as-is. It checks compilation before signing is configured.
-Generate the Xcode project with XcodeGen using project.yml.
-No server or account credentials are included.
+# JOMON BOX 0.1.0 — Python integration prototype
+Direct HTTPS media download and playback remain unchanged. Only download media you have permission to save.
+The build prepares BeeWare Python 3.14.10 (3.14-b14) and yt-dlp 2026.11.23, pinned by SHA-256. Vendor files are generated, not committed. Swift calls Objective-C, which initializes CPython and invokes Diagnostics/probe.py. The Development Diagnostics button returns JSON, without downloading any media or making network requests.
+References: https://docs.python.org/3.14/using/ios.html and https://github.com/beeware/Python-Apple-support/releases/tag/3.14-b14 .
+Run bash Scripts/prepare-python.sh before xcodegen generate, or use Codemagic ios-prototype. The unsigned build is not an installable IPA. The packaging phase checks bundle content and uses the CPython helper for native extension modules; unsigned testing uses an ad-hoc identity for those modules.
+No iOS compile or device runtime success has been established yet. SSL context creation is not proof of HTTPS trust or network connectivity. yt-dlp initialization is not proof of site compatibility. JavaScript runtime, FFmpeg, site extraction, audio extraction, background playback, playlists and share extension are not implemented. No server or account credentials are included.

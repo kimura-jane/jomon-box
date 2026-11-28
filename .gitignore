@@ -1,0 +1,5 @@
+/Vendor/
+/build/
+/JomonBox.xcodeproj/
+__pycache__/
+.DS_Store

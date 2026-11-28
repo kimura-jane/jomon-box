@@ -14,6 +14,7 @@ struct ContentView: View {
     @State private var busy = false
     @State private var items: [URL] = []
     @State private var player: AVPlayer?
+    @State private var diagnostic = ""
     private var folder: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
@@ -28,6 +29,16 @@ struct ContentView: View {
                     Button("保存") { Task { await save() } }.disabled(busy)
                     if busy { ProgressView() }
                     Text(status).font(.footnote)
+                }
+                Section("開発診断") {
+                    Button("Python・yt-dlp 診断") {
+                        diagnostic = JBPythonProbe()
+                    }
+                    if !diagnostic.isEmpty {
+                        Text(diagnostic)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
                 }
                 Section("保存済み") {
                     ForEach(items, id: \.self) { item in

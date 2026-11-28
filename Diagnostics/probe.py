@@ -1,9 +1,16 @@
 import json
 import sys
-import importlib.util
 
 def probe():
     result = {"python": sys.version, "platform": sys.platform}
+    try:
+        import ssl
+        result["ssl"] = True
+        result["openssl"] = ssl.OPENSSL_VERSION
+        result["ssl_context"] = bool(ssl.create_default_context())
+    except Exception as exc:
+        result["ssl"] = False
+        result["ssl_error"] = repr(exc)
     try:
         import yt_dlp
         from yt_dlp.version import __version__
@@ -13,9 +20,10 @@ def probe():
     except Exception as exc:
         result["initialized"] = False
         result["error"] = repr(exc)
-    result["ssl"] = importlib.util.find_spec("_ssl") is not None
     return result
 
+def probe_json():
+    return json.dumps(probe(), ensure_ascii=False, indent=2)
+
 if __name__ == "__main__":
-    print(json.dumps(probe(), ensure_ascii=False))
-    
+    print(probe_json())
