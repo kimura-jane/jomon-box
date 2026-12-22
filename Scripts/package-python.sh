@@ -19,5 +19,7 @@ fi
 install_python "$framework" app
 test -d "$CODESIGNING_FOLDER_PATH/python/lib/python3.14/encodings"
 test -f "$CODESIGNING_FOLDER_PATH/app/probe.py"
+test -f "$CODESIGNING_FOLDER_PATH/app/media_resolver.py"
+test -f "$CODESIGNING_FOLDER_PATH/app/certifi/cacert.pem"
 test -f "$CODESIGNING_FOLDER_PATH/app/yt_dlp/__init__.py"
 test -d "$CODESIGNING_FOLDER_PATH/Frameworks/Python.framework"

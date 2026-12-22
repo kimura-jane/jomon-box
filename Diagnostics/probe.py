@@ -7,7 +7,8 @@ def probe():
         import ssl
         result["ssl"] = True
         result["openssl"] = ssl.OPENSSL_VERSION
-        context = ssl.create_default_context()
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
         result["ssl_context"] = bool(context)
         result["ssl_ca_count"] = context.cert_store_stats()["x509_ca"]
     except Exception as exc:

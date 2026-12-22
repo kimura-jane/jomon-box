@@ -14,6 +14,8 @@ workflows:
         script: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
+      - name: Test media selection and restrictions
+        script: python3 -m unittest discover -s Diagnostics -p 'test_*.py'
       - name: Compile without app signing
         script: |
           xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
@@ -24,9 +26,11 @@ workflows:
           test -d "$app/Frameworks/Python.framework"
           test -d "$app/python/lib/python3.14/encodings"
           test -f "$app/app/probe.py"
+          test -f "$app/app/media_resolver.py"
+          test -f "$app/app/certifi/cacert.pem"
           test -f "$app/app/yt_dlp/__init__.py"
           find "$app/python/lib/python3.14/lib-dynload" -name '_ssl*.fwork' | grep .
-      - name: Run offline iOS simulator diagnostics
+      - name: Run iOS simulator diagnostics and sample download
         script: |
           bash Scripts/test-simulator.sh
     artifacts:

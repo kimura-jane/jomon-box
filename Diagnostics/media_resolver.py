@@ -1,0 +1,74 @@
+"""Resolve permissioned public media using yt-dlp's normal extractors.
+No cookies, credentials, DRM decryption, remote JS scripts or subprocesses.
+"""
+import json
+from urllib.parse import urlsplit
+
+HOSTS = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com")
+FORMAT = "best[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4][protocol=https]"
+
+def is_https(value):
+    if not isinstance(value, str):
+        return False
+    try:
+        p = urlsplit(value)
+        return p.scheme == "https" and bool(p.hostname) and p.username is None and p.password is None
+    except ValueError:
+        return False
+
+def supported_page(value):
+    if not is_https(value):
+        return False
+    host = urlsplit(value).hostname.lower().rstrip(".")
+    return any(host == suffix or host.endswith("." + suffix) for suffix in HOSTS)
+
+class QuietLogger:
+    def debug(self, message):
+        pass
+    def warning(self, message):
+        pass
+    def error(self, message):
+        pass
+
+def select_result(info):
+    if not isinstance(info, dict) or info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None:
+        return {"error": "複数の動画を含む投稿には未対応です。"}
+    if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming") or info.get("has_drm"):
+        return {"error": "ライブ配信・保護された動画には対応していません。"}
+    if (info.get("requested_formats") or info.get("ext") != "mp4"
+            or info.get("protocol") != "https" or not is_https(info.get("url"))
+            or info.get("vcodec") in (None, "none") or info.get("acodec") in (None, "none")):
+        return {"error": "映像と音声が一体化したMP4を取得できませんでした。"}
+    headers = {}
+    for key, value in (info.get("http_headers") or {}).items():
+        if (isinstance(key, str) and key.lower() in ("user-agent", "referer", "origin", "accept", "accept-language")
+                and isinstance(value, str) and "\r" not in value and "\n" not in value):
+            headers[key] = value
+    return {"url": info["url"], "headers": headers, "title": str(info.get("title") or "動画")[:120]}
+
+def resolve(url):
+    if not supported_page(url):
+        return {"error": "対応する投稿URLを入力してください。"}
+    try:
+        import yt_dlp
+        with yt_dlp.YoutubeDL({
+            "format": FORMAT, "noplaylist": True, "quiet": True,
+            "cachedir": False, "logger": QuietLogger(), "socket_timeout": 20,
+            "extractor_retries": 1, "retries": 1, "skip_download": True,
+            "nocheckcertificate": False, "js_runtimes": {}, "remote_components": set(),
+            "allow_unplayable_formats": False,
+        }) as ydl:
+            return select_result(ydl.extract_info(url, download=False))
+    except Exception as exc:
+        # Do not expose temporary signed URLs, tokens, or raw server responses.
+        message = str(exc).lower()
+        if any(s in message for s in ("sign in", "login", "private", "authentication", "403", "401", "geo")):
+            return {"error": "公開・保存が許可された動画を使用してください。アクセスが制限されています。"}
+        if any(s in message for s in ("format", "javascript", "challenge", "signature")):
+            return {"error": "保存可能なMP4を取得できませんでした。JavaScript処理または形式が未対応です。"}
+        if "certificate" in message or "ssl" in message:
+            return {"error": "HTTPS証明書を確認できませんでした。"}
+        return {"error": "動画情報を取得できませんでした。URL・通信・サイトの対応状況を確認してください。"}
+
+def resolve_json(url):
+    return json.dumps(resolve(url), ensure_ascii=False)

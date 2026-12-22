@@ -18,7 +18,8 @@ ditto "$framework" Vendor/Python.xcframework
 mkdir Vendor/app
 python3 -m pip install --disable-pip-version-check --no-deps --only-binary=:all: \
   --require-hashes --no-compile --target Vendor/app -r Scripts/python-requirements.txt
-cp Diagnostics/probe.py Vendor/app/probe.py
+cp Diagnostics/probe.py Diagnostics/media_resolver.py Vendor/app/
+test -f Vendor/app/certifi/cacert.pem
 test -f Vendor/app/yt_dlp/__init__.py
 # This proof of concept allows pure Python packages only.
 if find Vendor/app -type f \( -name '*.so' -o -name '*.dylib' \) | grep .; then
