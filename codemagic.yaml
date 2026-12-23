@@ -23,6 +23,7 @@ workflows:
         script: |
           set -e
           app=build/Build/Products/Debug-iphoneos/JomonBox.app
+          bash Scripts/verify-app-resources.sh "$app"
           test -d "$app/Frameworks/Python.framework"
           test -d "$app/python/lib/python3.14/encodings"
           test -f "$app/app/probe.py"

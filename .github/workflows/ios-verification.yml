@@ -27,5 +27,7 @@ jobs:
       - name: Compile for device without signing
         run: |
           xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Verify app icon and Japanese localization
+        run: bash Scripts/verify-app-resources.sh build/Build/Products/Debug-iphoneos/JomonBox.app
       - name: Run simulator diagnostics and sample download
         run: bash Scripts/test-simulator.sh
