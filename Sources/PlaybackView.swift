@@ -15,6 +15,8 @@ struct PlaybackView: View {
     @State private var shuffle = false
     @State private var ended = false
     @State private var failed = false
+    @State private var exporting: URL?
+    @State private var confirmDelete = false
 
     init(file: URL, siblings: [URL], library: MediaLibrary) {
         _file = State(initialValue: file)
@@ -30,7 +32,7 @@ struct PlaybackView: View {
                 }
                 GeometryReader { geo in
                     let angle = file.isVideoFile ? options.rotation : 0
-                    VideoPlayer(player: player)
+                    NativeMediaPlayer(player: player, pictureInPicture: file.isVideoFile)
                         .frame(width: angle == 0 ? geo.size.width : geo.size.height,
                                height: angle == 0 ? geo.size.height : geo.size.width)
                         .rotationEffect(.degrees(Double(angle)))
@@ -50,17 +52,31 @@ struct PlaybackView: View {
                         Button { settings = true } label: {
                             Label("動画設定", systemImage: "slider.horizontal.3")
                         }.accessibilityIdentifier("playerSettings")
-                        Menu {
-                            Button("音声に変換（M4A）") {
+                    }
+                    Menu {
+                        if file.isVideoFile {
+                            Button {
                                 let selected = file
                                 dismiss()
                                 Task { await library.extractAudio(selected) }
-                            }.disabled(library.busy)
-                            ForEach(videos, id: \.self) { item in
-                                Button(item.lastPathComponent) { open(item, play: true) }
+                            } label: { Label("音声に変換（M4A）", systemImage: "music.note") }
+                            .disabled(library.busy)
+                        }
+                        Button { exporting = file } label: {
+                            Label("ファイルに保存", systemImage: "folder")
+                        }.disabled(library.busy)
+                        Button(role: .destructive) { confirmDelete = true } label: {
+                            Label("削除", systemImage: "trash")
+                        }.disabled(library.busy)
+                        if file.isVideoFile {
+                            Menu("動画を選択") {
+                                ForEach(videos, id: \.self) { item in
+                                    Button(item.lastPathComponent) { open(item, play: true) }
+                                }
                             }
-                        } label: { Label("動画メニュー", systemImage: "ellipsis.circle") }
-                    }
+                        }
+                    } label: { Label("ファイル操作", systemImage: "ellipsis.circle") }
+                    .accessibilityIdentifier("playerActions")
                 }
             }
             .sheet(isPresented: $settings) {
@@ -73,9 +89,32 @@ struct PlaybackView: View {
             .sheet(isPresented: $speed) {
                 SpeedControl().padding().presentationDetents([.height(210)]).presentationDragIndicator(.visible)
             }
+            .sheet(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } })) {
+                if let exporting { FileExportPicker(file: exporting) }
+            }
+            .alert("ファイルを削除しますか？", isPresented: $confirmDelete) {
+                Button("削除", role: .destructive) {
+                    guard !library.busy else { return }
+                    player.pause()
+                    player.replaceCurrentItem(with: nil)
+                    library.remove(file)
+                    dismiss()
+                }
+                Button("キャンセル", role: .cancel) {}
+            }
         }
-        .onAppear { if player.currentItem == nil { open(file, play: !file.isVideoFile || options.autoplay) } }
-        .onDisappear { remember(); player.pause(); player.replaceCurrentItem(with: nil) }
+        .onAppear {
+            // Playback audio is required by the system for background video and PiP.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            if player.currentItem == nil { open(file, play: !file.isVideoFile || options.autoplay) }
+        }
+        .onDisappear {
+            remember()
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
         .onChange(of: scene) { if $0 != .active { remember() } }
         .onChange(of: options.external) { player.allowsExternalPlayback = $0 }
         .onChange(of: options.rate) { value in
@@ -166,5 +205,29 @@ struct PlaybackView: View {
         var target = max(0, current + Double(seconds))
         if duration.isFinite { target = min(target, duration) }
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+}
+
+// AVKit owns the system PiP controls and the automatic Home transition.
+struct NativeMediaPlayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let pictureInPicture: Bool
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        configure(controller)
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+        configure(controller)
+    }
+
+    private func configure(_ controller: AVPlayerViewController) {
+        controller.allowsPictureInPicturePlayback = pictureInPicture
+        controller.canStartPictureInPictureAutomaticallyFromInline = pictureInPicture
     }
 }
