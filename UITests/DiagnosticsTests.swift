@@ -63,7 +63,9 @@ final class DiagnosticsTests: XCTestCase {
         options.tap()
         XCTAssertTrue(app.staticTexts["再生速度"].waitForExistence(timeout: 10))
         app.buttons["1.5×"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["1.50倍"].waitForExistence(timeout: 5))
+        let rate = app.staticTexts["currentVideoRate"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        XCTAssertEqual(rate.label, "1.50倍")
         app.buttons["完了"].tap()
         app.buttons["閉じる"].firstMatch.tap()
         stored.press(forDuration: 1.2)

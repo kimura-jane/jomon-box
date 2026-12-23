@@ -63,8 +63,12 @@ struct SpeedControl: View {
     @AppStorage("video.rate") private var rate = 1.0
     var body: some View {
         VStack(spacing: 8) {
-            LabeledContent("再生速度", value: String(format: "%.2f倍", rate))
-                .monospacedDigit()
+            HStack {
+                Text("再生速度")
+                Spacer()
+                Text(String(format: "%.2f倍", rate)).monospacedDigit()
+                    .accessibilityIdentifier("currentVideoRate")
+            }
             Slider(value: $rate, in: 0.5...2, step: 0.05)
                 .accessibilityLabel("再生速度")
             HStack {
