@@ -15,19 +15,6 @@ struct ResolvedMedia: Decodable {
     let error: String?
 }
 
-private final class HTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let url = request.url, MediaDownload.isHTTPS(url) else {
-            completionHandler(nil)
-            return
-        }
-        completionHandler(request)
-    }
-}
-
 enum MediaDownload {
     static let extensions = ["mp4", "m4a", "mp3", "mov", "wav", "aac"]
     static let sources = ["youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com"]
@@ -71,17 +58,11 @@ enum MediaDownload {
         return request
     }
 
-    static func save(input: URL, folder: URL, preferredName: String = "") async throws -> URL {
+    static func save(input: URL, folder: URL, preferredName: String = "", progress: DownloadProgress = DownloadProgress()) async throws -> URL {
+        progress.begin(.preparing)
         let (request, title, audio) = try await request(for: input)
-        let config = URLSessionConfiguration.ephemeral
-        config.httpShouldSetCookies = false
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 40
-        config.timeoutIntervalForResource = 600
-        let session = URLSession(configuration: config, delegate: HTTPSRedirectDelegate(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let (temp, response) = try await session.download(for: request)
+        progress.begin(audio == nil ? .media : .video)
+        let (temp, response) = try await MediaTransfer.fetch(request, progress: progress)
         defer { try? FileManager.default.removeItem(at: temp) }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               let final = http.url, isHTTPS(final) else {
@@ -101,7 +82,8 @@ enum MediaDownload {
         try FileManager.default.moveItem(at: temp, to: staging)
         defer { try? FileManager.default.removeItem(at: staging) }
         if let audio {
-            let (sound, response) = try await session.download(for: audio)
+            progress.begin(.audio)
+            let (sound, response) = try await MediaTransfer.fetch(audio, progress: progress)
             defer { try? FileManager.default.removeItem(at: sound) }
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let url = http.url, isHTTPS(url) else {
@@ -112,10 +94,13 @@ enum MediaDownload {
             defer { try? FileManager.default.removeItem(at: track) }
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? FileManager.default.removeItem(at: output) }
+            progress.begin(.merging)
             try await MediaMux.combine(video: staging, audio: track, output: output)
+            progress.begin(.finishing)
             try await validate(output, requireVideo: true)
             return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName)
         }
+        progress.begin(.finishing)
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
         return try place(staging, title: name, folder: folder, preferredName: preferredName)
