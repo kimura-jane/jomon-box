@@ -1,4 +1,4 @@
-# JOMON BOX 0.1.0 — media saving prototype
+# JOMON BOX 1.0.0 — media saving prototype
 
 Free, no ads, no accounts, no paid services, and no external processing server. iOS 16+. Intended testers: developer and invited friends; no public App Store distribution. Only download media you have permission to save. Do not bypass login, DRM, or access restrictions.
 

@@ -2,6 +2,13 @@
 set -euo pipefail
 app="${1:?usage: verify-app-resources.sh path/to/JomonBox.app}"
 plist="$app/Info.plist"
+expected_version="$(awk '$1 == "MARKETING_VERSION:" { print $2 }' "$(dirname "$0")/../project.yml")"
+actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+test -n "$expected_version" && test "$actual_version" = "$expected_version" || {
+    echo "Version mismatch: expected $expected_version, got $actual_version" >&2
+    exit 1
+}
+echo "Verified app version $actual_version"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.jomonbox.app
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$plist")" = ja
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist")" = AppIcon
