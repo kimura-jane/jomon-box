@@ -68,9 +68,13 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(rate.label, "1.50倍")
         app.buttons["完了"].tap()
         app.buttons["閉じる"].firstMatch.tap()
-        stored.press(forDuration: 1.2)
+        let actions = app.buttons[stored.identifier.replacingOccurrences(of: "mediaFile-", with: "mediaActions-")]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
         let export = app.buttons["音声に変換（M4A）"].firstMatch
         XCTAssertTrue(export.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["ファイルに保存"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["削除"].firstMatch.exists)
         export.tap()
         let music = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "mediaFile-sample-", ".m4a")).firstMatch
         XCTAssertTrue(music.waitForExistence(timeout: 20))
@@ -133,7 +137,22 @@ final class DiagnosticsTests: XCTestCase {
         let savedFolder = app.buttons["folder-" + folderName]
         XCTAssertTrue(savedFolder.waitForExistence(timeout: 10))
         savedFolder.tap()
-        XCTAssertTrue(app.buttons["mediaFile-custom.mp4"].waitForExistence(timeout: 10))
+        let stored = app.buttons["mediaFile-custom.mp4"]
+        XCTAssertTrue(stored.waitForExistence(timeout: 10))
+        let actions = app.buttons["mediaActions-custom.mp4"]
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
+        app.buttons["削除"].firstMatch.tap()
+        let alert = app.alerts["ファイルを削除しますか？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["キャンセル"].tap()
+        XCTAssertTrue(stored.exists)
+        actions.tap()
+        app.buttons["削除"].firstMatch.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["削除"].tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stored)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
     }
 
     func testEmbeddedRuntime() throws {
