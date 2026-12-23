@@ -98,12 +98,12 @@ enum MediaDownload {
             try await MediaMux.combine(video: staging, audio: track, output: output)
             progress.begin(.finishing)
             try await validate(output, requireVideo: true)
-            return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName)
+            return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName, useTitle: isPost(input))
         }
         progress.begin(.finishing)
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
-        return try place(staging, title: name, folder: folder, preferredName: preferredName)
+        return try place(staging, title: name, folder: folder, preferredName: preferredName, useTitle: isPost(input))
     }
 
     static func importFile(_ input: URL, folder: URL) async throws -> URL {
@@ -128,21 +128,18 @@ enum MediaDownload {
         }
     }
 
-    private static func place(_ file: URL, title: String, folder: URL, preferredName: String = "") throws -> URL {
+    private static func place(_ file: URL, title: String, folder: URL, preferredName: String = "", useTitle: Bool = false) throws -> URL {
         let explicit = !preferredName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var requested = explicit ? preferredName : title
         if explicit, extensions.contains((requested as NSString).pathExtension.lowercased()) {
             requested = (requested as NSString).deletingPathExtension
         }
-        let clean = requested.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
-            .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        var shortened = ""
-        for character in clean {
-            guard shortened.utf8.count + String(character).utf8.count <= 180 else { break }
-            shortened.append(character)
+        let name = MediaFilename.clean(requested)
+        if !explicit && useTitle {
+            let target = MediaFilename.available(name, in: folder, ext: file.pathExtension)
+            try FileManager.default.moveItem(at: file, to: target)
+            return target
         }
-        shortened = shortened.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        let name = shortened.isEmpty ? "動画" : shortened
         let requestedTarget = folder.appendingPathComponent(name).appendingPathExtension(file.pathExtension)
         // Preserve all existing files, including when a user reuses a filename.
         let target = explicit && !FileManager.default.fileExists(atPath: requestedTarget.path) ? requestedTarget :

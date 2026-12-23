@@ -161,6 +161,7 @@ struct SaveDraft: Identifiable {
     let id = UUID()
     var address = ""
     var name = ""
+    var suggestion = ""
 }
 
 struct ActiveBrowser: View {
@@ -236,7 +237,7 @@ struct ActiveBrowser: View {
                 Button {
                     guard let current = page.webView.url, MediaDownload.isHTTPS(current) else { return }
                     addressFocused = false
-                    draft = SaveDraft(address: current.absoluteString, name: MediaDownload.isPost(current) ? page.title : "")
+                    draft = SaveDraft(address: current.absoluteString, suggestion: MediaDownload.isPost(current) ? page.title : "")
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.semibold))
@@ -275,7 +276,8 @@ struct SaveMediaView: View {
         NavigationStack {
             Form {
                 Section("保存先") {
-                    TextField("ファイル名（自動）", text: $draft.name)
+                    TextField(draft.suggestion.isEmpty ? "ファイル名（自動）" : draft.suggestion, text: $draft.name)
+                        .accessibilityLabel("ファイル名（自動）")
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .focused($focusedField, equals: "name").submitLabel(.done)
                         .onSubmit { focusedField = nil }
