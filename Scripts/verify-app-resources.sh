@@ -24,6 +24,8 @@ if info.get("CFBundlePackageType") != "APPL":
     raise SystemExit("Main bundle is not an application")
 if not isinstance(info.get("UILaunchScreen"), dict):
     raise SystemExit("Missing or invalid UILaunchScreen dictionary")
+if "audio" not in info.get("UIBackgroundModes", []):
+    raise SystemExit("Missing background audio mode required for Picture in Picture")
 if info.get("ITSAppUsesNonExemptEncryption") is not False:
     raise SystemExit("Missing or invalid ITSAppUsesNonExemptEncryption Boolean (expected false)")
 PY
