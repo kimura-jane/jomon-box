@@ -28,7 +28,7 @@ jobs:
           python3 -m unittest discover -v -s Diagnostics -p 'test_*.py'
   verify:
     if: ${{ github.event.repository.private == false }}
-    runs-on: macos-26
+    runs-on: ${{ github.head_ref == 'fix/compact-media-choice' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
