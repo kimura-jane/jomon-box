@@ -137,9 +137,21 @@ struct DownloadRecord: Identifiable, Codable {
         } catch { status = error.localizedDescription }
     }
 
+    func extractAudio(_ file: URL) async {
+        guard !busy, files.contains(file), file.isVideoFile else { return }
+        busy = true
+        defer { busy = false }
+        status = "音声に変換中…"
+        do {
+            let audio = try await AudioExport.extract(from: file)
+            refresh()
+            status = "音声を保存しました：\(audio.lastPathComponent)"
+        } catch { status = error.localizedDescription }
+    }
+
     func remove(_ file: URL) {
         guard !busy, files.contains(file) else { return }
-        do { try fm.removeItem(at: file); refresh(); status = "削除しました" }
+        do { try fm.removeItem(at: file); UserDefaults.standard.removeObject(forKey: VideoOptions.positionKey(file)); refresh(); status = "削除しました" }
         catch { status = error.localizedDescription }
     }
 }
@@ -183,7 +195,7 @@ struct FilesView: View {
                 ForEach(library.files(in: folder), id: \.self) { file in
                     Button { playing = file } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: "play.rectangle").foregroundStyle(Color.accentColor).font(.title2)
+                            MediaPreview(file: file)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
                                 if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
@@ -196,7 +208,11 @@ struct FilesView: View {
                         }
                     }
                     .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if file.isVideoFile { audioButton(file) }
+                    }
                     .contextMenu {
+                        if file.isVideoFile { audioButton(file) }
                         ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
                         Button(role: .destructive) { deleting = file; showDelete = true } label: {
                             Label("削除", systemImage: "trash")
@@ -264,29 +280,13 @@ struct FilesView: View {
             }
         }
         .sheet(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
-            if let file = playing { PlaybackView(file: file) }
+            if let file = playing { PlaybackView(file: file, siblings: library.files(in: folder), library: library) }
         }
     }
-}
-
-struct PlaybackView: View {
-    let file: URL
-    @State private var player: AVPlayer?
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            VStack {
-                if let player { VideoPlayer(player: player) }
-                Text(file.lastPathComponent).font(.footnote).padding()
-            }
-            .navigationTitle("再生").navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { dismiss() } }
-                ToolbarItem(placement: .navigationBarTrailing) { ShareLink(item: file) }
-            }
-            .onAppear { player = AVPlayer(url: file); player?.play() }
-            .onDisappear { player?.pause(); player = nil }
-        }
+    private func audioButton(_ file: URL) -> some View {
+        Button { Task { await library.extractAudio(file) } } label: {
+            Label("音声に変換（M4A）", systemImage: "music.note")
+        }.disabled(library.busy).tint(.blue)
     }
 }
 

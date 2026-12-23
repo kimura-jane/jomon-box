@@ -58,6 +58,23 @@ final class DiagnosticsTests: XCTestCase {
         if !stored.exists { app.swipeUp() }
         XCTAssertTrue(stored.waitForExistence(timeout: 10))
         stored.tap()
+        let options = app.buttons["playerSettings"]
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        options.tap()
+        XCTAssertTrue(app.staticTexts["再生速度"].waitForExistence(timeout: 10))
+        app.buttons["1.5×"].firstMatch.tap()
+        let rate = app.staticTexts["currentVideoRate"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        XCTAssertEqual(rate.label, "1.50倍")
+        app.buttons["完了"].tap()
+        app.buttons["閉じる"].firstMatch.tap()
+        stored.press(forDuration: 1.2)
+        let export = app.buttons["音声に変換（M4A）"].firstMatch
+        XCTAssertTrue(export.waitForExistence(timeout: 10))
+        export.tap()
+        let music = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "mediaFile-sample-", ".m4a")).firstMatch
+        XCTAssertTrue(music.waitForExistence(timeout: 20))
+        XCTAssertTrue(stored.exists)
     }
 
     func testBrowserPrefillsCurrentPageAndFolder() throws {

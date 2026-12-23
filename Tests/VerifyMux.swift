@@ -7,6 +7,23 @@ import AVFoundation
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let original = folder.appendingPathComponent("動画.mp4")
+        try FileManager.default.copyItem(at: source, to: original)
+        let first = try await AudioExport.extract(from: original)
+        let second = try await AudioExport.extract(from: original)
+        precondition(first.lastPathComponent == "動画.m4a")
+        precondition(second.lastPathComponent == "動画 (2).m4a")
+        let unchanged = try Data(contentsOf: original) == Data(contentsOf: source)
+        precondition(unchanged)
+        let music = AVURLAsset(url: first)
+        let length = try await music.load(.duration).seconds
+        let sound = try await music.loadTracks(withMediaType: .audio)
+        let picture = try await music.loadTracks(withMediaType: .video)
+        precondition(length > 0.8 && length < 1.2 && sound.count == 1 && picture.isEmpty)
+        do {
+            _ = try await AudioExport.extract(from: first)
+            fatalError("audio-only input accepted")
+        } catch is AudioExport.Failure {}
         let target = folder.appendingPathComponent("out.mp4")
         let audio = folder.appendingPathComponent("audio.m4a")
         let asset = AVURLAsset(url: source)
