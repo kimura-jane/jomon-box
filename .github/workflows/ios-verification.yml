@@ -54,5 +54,19 @@ jobs:
           xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
       - name: Verify app icon and Japanese localization
         run: bash Scripts/verify-app-resources.sh build/Build/Products/Debug-iphoneos/JomonBox.app
+      - name: Verify Release archive privacy manifests and nested signatures
+        run: |
+          xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/JomonBox.xcarchive" -derivedDataPath build CODE_SIGNING_ALLOWED=NO archive
+          app="$RUNNER_TEMP/JomonBox.xcarchive/Products/Applications/JomonBox.app"
+          bash Scripts/verify-app-resources.sh "$app"
+          for module in _ssl _hashlib; do
+            manifest="$app/Frameworks/$module.framework/PrivacyInfo.xcprivacy"
+            mv "$manifest" "$RUNNER_TEMP/saved-manifest"
+            if python3 Scripts/verify-python-privacy.py "$app"; then
+              echo "Missing manifest was not detected: $module"; exit 1
+            fi
+            mv "$RUNNER_TEMP/saved-manifest" "$manifest"
+          done
+          bash Scripts/verify-app-resources.sh "$app"
       - name: Run simulator diagnostics and sample download
         run: bash Scripts/test-simulator.sh

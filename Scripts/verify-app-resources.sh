@@ -21,3 +21,9 @@ if info.get("ITSAppUsesNonExemptEncryption") is not False:
     raise SystemExit("Missing or invalid ITSAppUsesNonExemptEncryption Boolean (expected false)")
 PY
 echo "AppIcon, Japanese localization, launch screen and encryption declaration verified in app bundle."
+
+# Also run against the actual extracted, signed TestFlight IPA in Codemagic.
+python3 "$(dirname "$0")/verify-python-privacy.py" "$app"
+for module in _hashlib _ssl; do
+    /usr/bin/codesign --verify --strict "$app/Frameworks/$module.framework"
+done
