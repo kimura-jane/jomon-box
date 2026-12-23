@@ -63,6 +63,14 @@ struct ContentView: View {
                     }
                 }
                 if let player { VideoPlayer(player: player).frame(height: 220) }
+                Section("情報") {
+                    if let url = URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html") {
+                        Link("プライバシーポリシー", destination: url)
+                    }
+                    if let url = URL(string: "https://kimura-jane.github.io/jomon-box/support.html") {
+                        Link("お問い合わせ", destination: url)
+                    }
+                }
             }
             .navigationTitle("JOMON BOX")
             .onAppear { refresh() }
