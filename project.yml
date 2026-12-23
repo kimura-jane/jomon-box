@@ -8,6 +8,16 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    info:
+      path: JomonBox-Info.plist
+      properties:
+        CFBundleDevelopmentRegion: ja
+        CFBundleDisplayName: JOMON BOX
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes: [audio]
     dependencies:
       - sdk: JavaScriptCore.framework
       - framework: Vendor/Python.xcframework
