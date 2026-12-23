@@ -90,8 +90,13 @@ final class DiagnosticsTests: XCTestCase {
         // The toolbar must remain accessible while navigation completes.
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["再読み込み"])
         XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 30), .completed)
+        let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: menu
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed, app.debugDescription)
+        // Tap the normal center of the button, including its label's empty space.
         menu.tap()
-        XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["saveMedia"].isEnabled)
         XCTAssertEqual(app.staticTexts["sourceHost"].label, "raw.githubusercontent.com")
         XCTAssertFalse(app.textFields["mediaURL"].exists)
