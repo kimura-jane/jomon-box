@@ -27,6 +27,9 @@ final class DownloadProgress: @unchecked Sendable {
         }
 
         var percent: Int? { fraction.map { Int($0 * 100) } }
+        var bytesPerSecond: Double {
+            Double(received) / max(0.001, ProcessInfo.processInfo.systemUptime - started)
+        }
         var elapsed: Int { max(0, Int(ProcessInfo.processInfo.systemUptime - started)) }
     }
 
@@ -86,18 +89,42 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
     }
 
     static func fetch(_ request: URLRequest, progress: DownloadProgress, offset: Int64 = 0, total: Int64? = nil) async throws -> (URL, URLResponse) {
-        try await withCheckedThrowingContinuation { continuation in
-            let config = URLSessionConfiguration.ephemeral
-            config.httpShouldSetCookies = false
-            config.httpCookieStorage = nil
-            config.urlCredentialStorage = nil
-            config.timeoutIntervalForRequest = 40
-            config.timeoutIntervalForResource = 600
-            let delegate = MediaTransfer(progress: progress, offset: offset, total: total, continuation: continuation)
-            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-            let task = session.downloadTask(with: request)
-            task.resume()
-            if Task.isCancelled { task.cancel() }
+        let cancellation = Cancellation()
+        return try await withTaskCancellationHandler(operation: {
+            try await withCheckedThrowingContinuation { continuation in
+                let config = URLSessionConfiguration.ephemeral
+                config.httpShouldSetCookies = false
+                config.httpCookieStorage = nil
+                config.urlCredentialStorage = nil
+                config.timeoutIntervalForRequest = 40
+                config.timeoutIntervalForResource = 600
+                let delegate = MediaTransfer(progress: progress, offset: offset, total: total, continuation: continuation)
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+                let task = session.downloadTask(with: request)
+                cancellation.start(task)
+            }
+        }, onCancel: { cancellation.cancel() })
+    }
+
+    private final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var active: URLSessionTask?
+        private var cancelled = false
+
+        func start(_ task: URLSessionTask) {
+            lock.lock()
+            active = task
+            let stop = cancelled
+            lock.unlock()
+            if stop { task.cancel() } else { task.resume() }
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let task = active
+            lock.unlock()
+            task?.cancel()
         }
     }
 

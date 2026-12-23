@@ -4,6 +4,9 @@ import Foundation
 struct VerifyTransfer {
     static func main() async throws {
         try await verifyParts()
+        if let host = ProcessInfo.processInfo.environment["TEST_MEDIA_HOST"] {
+            try await benchmark(host)
+        }
         let progress = DownloadProgress()
         precondition(progress.snapshot().fraction == nil)
         progress.begin(.video)
@@ -82,5 +85,31 @@ struct VerifyTransfer {
         let data = try Data(contentsOf: full)
         precondition(data == original)
         try fm.removeItem(at: full)
+    }
+
+    static func benchmark(_ host: String) async throws {
+        let video = URLRequest(url: URL(string: host + "/video")!)
+        let audio = URLRequest(url: URL(string: host + "/audio")!)
+        let progress = DownloadProgress()
+        func check(_ pair: MediaParts.Download, _ length: Int) throws {
+            defer { try? FileManager.default.removeItem(at: pair.0) }
+            let bytes = try Data(contentsOf: pair.0)
+            precondition(bytes == Data((0..<length).map { UInt8(truncatingIfNeeded: $0) }))
+        }
+        for _ in 0..<3 {
+            let start = Date()
+            let v = try await MediaTransfer.fetch(video, progress: progress)
+            let a = try await MediaTransfer.fetch(audio, progress: progress)
+            let middle = Date()
+            let result = try await MediaParts.receive(video, audio: audio, chunk: 65536,
+                                                       audioChunk: 65536, progress: progress)
+            let finish = Date()
+            try check(v, 150001)
+            try check(a, 42001)
+            try check(result.0, 150001)
+            try check(result.1!, 42001)
+            precondition(progress.snapshot().received == 192002)
+            print("Loopback sequential and concurrent ranges (s)", middle.timeIntervalSince(start), finish.timeIntervalSince(middle))
+        }
     }
 }

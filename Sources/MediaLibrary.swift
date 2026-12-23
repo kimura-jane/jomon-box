@@ -316,7 +316,7 @@ struct LibraryStatus: View {
                         }
                         Spacer()
                         if value.phase.isTransfer && value.elapsed > 0 {
-                            Text(String(format: "%.2f MB/s", Double(value.received) / 1_000_000 / Double(value.elapsed)))
+                            Text(String(format: "%.2f MB/s", value.bytesPerSecond / 1_000_000))
                         }
                         Text(String(format: "%d:%02d 経過", value.elapsed / 60, value.elapsed % 60))
                     }
