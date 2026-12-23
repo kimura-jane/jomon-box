@@ -5,7 +5,6 @@ workflows:
     max_build_duration: 30
     environment:
       xcode: latest
-      python: 3.12
     scripts:
       - name: Prepare pinned iOS Python and yt-dlp
         script: |
@@ -46,7 +45,6 @@ workflows:
       app_store_connect: Codemagic
     environment:
       xcode: latest
-      python: 3.12
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.jomonbox.app
