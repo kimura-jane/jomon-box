@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
+import UIKit
 
 struct DownloadRecord: Identifiable, Codable {
     var id = UUID()
@@ -164,7 +165,7 @@ struct FilesView: View {
     @State private var showImporter = false
     @State private var showNewFolder = false
     @State private var folderName = ""
-    @State private var playing: URL?
+    @State private var presentedFile: FilePresentation?
     @State private var deleting: URL?
     @State private var showDelete = false
 
@@ -194,30 +195,39 @@ struct FilesView: View {
             if !library.files(in: folder).isEmpty {
             Section(folder.isEmpty && !library.folders.isEmpty ? "ファイル" : "") {
                 ForEach(library.files(in: folder), id: \.self) { file in
-                    Button { playing = file } label: {
-                        HStack(spacing: 12) {
-                            MediaPreview(file: file)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
-                                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Button { presentedFile = .playback(file) } label: {
+                            HStack(spacing: 12) {
+                                MediaPreview(file: file)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
+                                    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
+                                Spacer(minLength: 0)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
+                        .contextMenu { fileActions(file) }
+                        Menu {
+                            fileActions(file)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.title3)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("ファイル操作")
+                        .accessibilityIdentifier("mediaActions-" + file.lastPathComponent)
                     }
-                    .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if file.isVideoFile { audioButton(file) }
-                    }
-                    .contextMenu {
-                        if file.isVideoFile { audioButton(file) }
-                        ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
-                        Button(role: .destructive) { deleting = file; showDelete = true } label: {
-                            Label("削除", systemImage: "trash")
-                        }.disabled(library.busy)
                     }
                 }
             }
@@ -280,14 +290,64 @@ struct FilesView: View {
             case .failure(let error): library.report(error.localizedDescription)
             }
         }
-        .sheet(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
-            if let file = playing { PlaybackView(file: file, siblings: library.files(in: folder), library: library) }
+        .sheet(item: $presentedFile) { presentation in
+            switch presentation {
+            case .playback(let file):
+                PlaybackView(file: file, siblings: library.files(in: folder), library: library)
+            case .export(let file):
+                FileExportPicker(file: file)
+            }
         }
     }
+
+    @ViewBuilder private func fileActions(_ file: URL) -> some View {
+        if file.isVideoFile { audioButton(file) }
+        Button { presentedFile = .export(file) } label: {
+            Label("ファイルに保存", systemImage: "folder")
+        }.disabled(library.busy)
+        ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
+        Button(role: .destructive) { deleting = file; showDelete = true } label: {
+            Label("削除", systemImage: "trash")
+        }.disabled(library.busy)
+    }
+
     private func audioButton(_ file: URL) -> some View {
         Button { Task { await library.extractAudio(file) } } label: {
             Label("音声に変換（M4A）", systemImage: "music.note")
         }.disabled(library.busy).tint(.blue)
+    }
+}
+
+private enum FilePresentation: Identifiable {
+    case playback(URL)
+    case export(URL)
+
+    var id: String {
+        switch self {
+        case .playback(let file): return "playback-" + file.absoluteString
+        case .export(let file): return "export-" + file.absoluteString
+        }
+    }
+}
+
+// The system picker exports a copy directly from disk, even for large videos.
+struct FileExportPicker: UIViewControllerRepresentable {
+    let file: URL
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: { dismiss() }) }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onFinish: () -> Void
+        init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onFinish() }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { onFinish() }
     }
 }
 
