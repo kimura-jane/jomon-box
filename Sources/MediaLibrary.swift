@@ -166,6 +166,7 @@ struct FilesView: View {
     @State private var showNewFolder = false
     @State private var folderName = ""
     @State private var presentedFile: FilePresentation?
+    @State private var actionFile: URL?
     @State private var deleting: URL?
     @State private var showDelete = false
 
@@ -214,15 +215,13 @@ struct FilesView: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
                         .contextMenu { fileActions(file) }
-                        Menu {
-                            fileActions(file)
-                        } label: {
+                        Button { actionFile = file } label: {
                             Image(systemName: "ellipsis")
                                 .font(.title3)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("ファイル操作")
                         .accessibilityIdentifier("mediaActions-" + file.lastPathComponent)
                     }
@@ -274,6 +273,24 @@ struct FilesView: View {
             }
         }
         .onAppear { library.refresh() }
+        .confirmationDialog("ファイル操作", isPresented: Binding(
+            get: { actionFile != nil },
+            set: { if !$0 { actionFile = nil } }
+        ), presenting: actionFile) { selected in
+            if selected.isVideoFile {
+                Button("音声に変換（M4A）") { Task { await library.extractAudio(selected) } }
+                    .disabled(library.busy)
+            }
+            Button("ファイルに保存") { presentedFile = .export(selected) }.disabled(library.busy)
+            Button("共有・書き出し") { presentedFile = .share(selected) }
+            Button("削除", role: .destructive) {
+                deleting = selected
+                showDelete = true
+            }.disabled(library.busy)
+            Button("キャンセル", role: .cancel) {}
+        } message: { selected in
+            Text(selected.lastPathComponent)
+        }
         .alert("新規フォルダ", isPresented: $showNewFolder) {
             TextField("フォルダ名", text: $folderName)
             Button("作成") { library.createFolder(folderName) }
@@ -296,6 +313,8 @@ struct FilesView: View {
                 PlaybackView(file: file, siblings: library.files(in: folder), library: library)
             case .export(let file):
                 FileExportPicker(file: file)
+            case .share(let file):
+                FileShareSheet(file: file)
             }
         }
     }
@@ -321,13 +340,23 @@ struct FilesView: View {
 private enum FilePresentation: Identifiable {
     case playback(URL)
     case export(URL)
+    case share(URL)
 
     var id: String {
         switch self {
         case .playback(let file): return "playback-" + file.absoluteString
+        case .share(let file): return "share-" + file.absoluteString
         case .export(let file): return "export-" + file.absoluteString
         }
     }
+}
+
+private struct FileShareSheet: UIViewControllerRepresentable {
+    let file: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [file], applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 // The system picker exports a copy directly from disk, even for large videos.
