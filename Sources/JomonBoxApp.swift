@@ -16,7 +16,7 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack { FilesView(library: library) }
+            NavigationStack { FilesView(library: library, openBrowser: { tab = 1 }) }
                 .tabItem { Label("ファイル", systemImage: "folder") }.tag(0)
             NavigationStack { BrowserView(library: library) }
                 .tabItem { Label("ブラウザ", systemImage: "safari") }.tag(1)
@@ -29,25 +29,38 @@ struct ContentView: View {
 }
 
 struct SettingsView: View {
-    @State private var diagnostic = ""
     var body: some View {
         List {
-            Section("開発診断") {
-                Button("Python・yt-dlp 診断") { diagnostic = runDiagnostics() }
-                    .accessibilityIdentifier("runDiagnostics")
-                if !diagnostic.isEmpty {
-                    Text(diagnostic)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("diagnosticOutput")
-                }
-            }
             Section("情報") {
                 Link("プライバシーポリシー", destination: URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html")!)
                 Link("お問い合わせ", destination: URL(string: "https://kimura-jane.github.io/jomon-box/support.html")!)
+                LabeledContent("バージョン", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
+            }
+            Section {
+                NavigationLink("開発診断") { DiagnosticsView() }
             }
         }
+        .listStyle(.insetGrouped)
         .navigationTitle("設定")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct DiagnosticsView: View {
+    @State private var diagnostic = ""
+    var body: some View {
+        List {
+            Button("Python・yt-dlp 診断") { diagnostic = runDiagnostics() }
+                .accessibilityIdentifier("runDiagnostics")
+            if !diagnostic.isEmpty {
+                Text(diagnostic)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("diagnosticOutput")
+            }
+        }
+        .navigationTitle("開発診断")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private func runDiagnostics() -> String {

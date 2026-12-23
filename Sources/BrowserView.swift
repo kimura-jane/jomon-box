@@ -198,11 +198,13 @@ struct ActiveBrowser: View {
             if page.url == nil && !page.loading {
                 VStack(alignment: .leading, spacing: 0) {
                     Button { page.open("https://m.youtube.com") } label: {
-                        Label("YouTube", systemImage: "play.rectangle").frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                        HStack { Label("YouTube", systemImage: "play.rectangle"); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                            .frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle())
                     }
                     Divider()
                     Button { draft = SaveDraft() } label: {
-                        Label("URLから保存", systemImage: "link").frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                        HStack { Label("URLから保存", systemImage: "link"); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
+                            .frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle())
                     }.disabled(library.busy)
                     Spacer()
                 }.padding(.horizontal, 12).padding(.top, 16).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -237,7 +239,12 @@ struct ActiveBrowser: View {
                     } label: { Label("このページから保存", systemImage: "arrow.down.to.line") }
                     .disabled(page.loading || (page.url.map { !MediaDownload.isHTTPS($0) } ?? true))
                     Button { draft = SaveDraft() } label: { Label("URLから保存", systemImage: "link") }
-                } label: { Image(systemName: "arrow.down.circle").frame(width: 44, height: 44) }
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "arrow.down.to.line").font(.body.weight(.semibold))
+                        Text("保存").font(.caption2)
+                    }.frame(width: 48, height: 44)
+                }
                     .disabled(library.busy)
                     .accessibilityLabel("保存メニュー")
             }.font(.title3).padding(.horizontal, 8)
@@ -285,7 +292,25 @@ struct SaveMediaView: View {
                     Button { folderName = ""; createFolder = true } label: { Label("新規フォルダ", systemImage: "folder.badge.plus") }
                 }
                 Section {
-                    Toggle("保存が許可されているコンテンツです", isOn: $confirmed)
+                    Button {
+                        focusedField = nil
+                        confirmed.toggle()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: confirmed ? "checkmark.square.fill" : "square")
+                                .font(.title3)
+                                .foregroundStyle(confirmed ? Color.accentColor : Color.secondary)
+                                .accessibilityHidden(true)
+                            Text("保存が許可されたコンテンツです")
+                                .foregroundStyle(.primary)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("permissionConfirm")
+                    .accessibilityValue(confirmed ? "確認済み" : "未確認")
                     if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("saveStatus") }
                 }
             }

@@ -1,6 +1,18 @@
 import XCTest
 
 final class DiagnosticsTests: XCTestCase {
+    override func setUpWithError() throws { continueAfterFailure = false }
+
+    private func confirmPermission(_ app: XCUIApplication) {
+        let permission = app.buttons["permissionConfirm"]
+        XCTAssertTrue(permission.waitForExistence(timeout: 10))
+        XCTAssertEqual(permission.value as? String, "未確認")
+        permission.tap()
+        let confirmed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "確認済み"), object: permission)
+        XCTAssertEqual(XCTWaiter.wait(for: [confirmed], timeout: 10), .completed)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["saveMedia"])
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
+    }
     private func openURLForm(_ app: XCUIApplication) {
         app.tabBars.buttons["ブラウザ"].tap()
         let button = app.buttons["URLから保存"]
@@ -19,8 +31,7 @@ final class DiagnosticsTests: XCTestCase {
         field.typeText("http://example.org/video.mp4")
         field.typeText("\n")
         XCTAssertFalse(save.isEnabled)
-        let permission = app.switches.firstMatch
-        permission.tap()
+        confirmPermission(app)
         XCTAssertTrue(save.isEnabled)
         save.tap()
         XCTAssertTrue(app.staticTexts["saveStatus"].waitForExistence(timeout: 10))
@@ -36,7 +47,7 @@ final class DiagnosticsTests: XCTestCase {
         field.tap()
         field.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")
         field.typeText("\n")
-        app.switches.firstMatch.tap()
+        confirmPermission(app)
         let save = app.buttons["saveMedia"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
@@ -44,7 +55,7 @@ final class DiagnosticsTests: XCTestCase {
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed, status.exists ? status.label : "No status")
         app.tabBars.buttons["ファイル"].tap()
-        let stored = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "sample-", ".mp4")).firstMatch
+        let stored = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "mediaFile-sample-", ".mp4")).firstMatch
         if !stored.exists { app.swipeUp() }
         XCTAssertTrue(stored.waitForExistence(timeout: 10))
         stored.tap()
@@ -80,7 +91,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(app.buttons["saveMedia"].exists)
         app.buttons["キャンセル"].tap()
         app.tabBars.buttons["ファイル"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Test-")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "folder-Test-")).firstMatch.waitForExistence(timeout: 10))
     }
 
     func testCustomFilenameAndFolder() throws {
@@ -99,22 +110,26 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
         folder.typeText(folderName)
         app.alerts.buttons["作成"].tap()
-        app.switches.firstMatch.tap()
+        confirmPermission(app)
         app.buttons["saveMedia"].tap()
         let status = app.staticTexts["saveStatus"]
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 90), .completed)
         app.tabBars.buttons["ファイル"].tap()
-        let savedFolder = app.buttons[folderName]
+        let savedFolder = app.buttons["folder-" + folderName]
         XCTAssertTrue(savedFolder.waitForExistence(timeout: 10))
         savedFolder.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "custom.mp4")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["mediaFile-custom.mp4"].waitForExistence(timeout: 10))
     }
 
     func testEmbeddedRuntime() throws {
         let app = XCUIApplication()
         app.launch()
+        XCTAssertTrue(app.tabBars.buttons["ファイル"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabBars.buttons["ブラウザ"].exists)
+        XCTAssertFalse(app.buttons["runDiagnostics"].exists)
         app.tabBars.buttons["設定"].tap()
+        app.buttons["開発診断"].tap()
         let run = app.buttons["runDiagnostics"]
         XCTAssertTrue(run.waitForExistence(timeout: 15))
         run.tap()

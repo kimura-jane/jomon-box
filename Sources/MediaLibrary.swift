@@ -139,6 +139,7 @@ struct DownloadRecord: Identifiable, Codable {
 
 struct FilesView: View {
     @ObservedObject var library: MediaLibrary
+    let openBrowser: () -> Void
     @State private var folder = ""
     @State private var showImporter = false
     @State private var showNewFolder = false
@@ -156,16 +157,22 @@ struct FilesView: View {
                 Section("フォルダ") {
                     ForEach(library.folders, id: \.self) { name in
                         Button { folder = name } label: {
-                            Label(name, systemImage: "folder")
-                                .foregroundStyle(.primary)
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder").font(.title2).foregroundStyle(Color.accentColor)
+                                Text(name).foregroundStyle(.primary)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(name)
+                        .accessibilityIdentifier("folder-" + name)
                     }
                 }
             }
-            Section("保存済み") {
-                if library.files(in: folder).isEmpty {
-                    Text("ファイルがありません").foregroundStyle(.secondary)
-                }
+            if !library.files(in: folder).isEmpty {
+            Section(folder.isEmpty && !library.folders.isEmpty ? "ファイル" : "") {
                 ForEach(library.files(in: folder), id: \.self) { file in
                     Button { playing = file } label: {
                         HStack(spacing: 12) {
@@ -181,6 +188,7 @@ struct FilesView: View {
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                    .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
                     .contextMenu {
                         ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
                         Button(role: .destructive) { deleting = file; showDelete = true } label: {
@@ -189,8 +197,33 @@ struct FilesView: View {
                     }
                 }
             }
+            }
+            if library.files(in: folder).isEmpty && (!folder.isEmpty || library.folders.isEmpty) {
+                VStack(spacing: 16) {
+                    Image(systemName: "folder").font(.system(size: 42, weight: .regular)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("ファイルがありません").font(.headline)
+                    Button(action: openBrowser) {
+                        Label("ブラウザを開く", systemImage: "safari")
+                            .frame(maxWidth: 240, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("openBrowser")
+                    Button("ファイルから取り込む") { showImporter = true }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(minHeight: 44)
+                        .disabled(library.busy)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 48)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
         }
-        .navigationTitle(folder.isEmpty ? "ファイル" : folder)
+        .listStyle(.plain)
+        .navigationTitle(folder.isEmpty ? "JOMON BOX" : folder)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !folder.isEmpty {
                 ToolbarItem(placement: .navigationBarLeading) {

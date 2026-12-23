@@ -17,5 +17,7 @@ if info.get("CFBundlePackageType") != "APPL":
     raise SystemExit("Main bundle is not an application")
 if not isinstance(info.get("UILaunchScreen"), dict):
     raise SystemExit("Missing or invalid UILaunchScreen dictionary")
+if info.get("ITSAppUsesNonExemptEncryption") is not False:
+    raise SystemExit("Missing or invalid ITSAppUsesNonExemptEncryption Boolean (expected false)")
 PY
-echo "AppIcon, Japanese localization and launch screen verified in app bundle."
+echo "AppIcon, Japanese localization, launch screen and encryption declaration verified in app bundle."
