@@ -1,0 +1,263 @@
+import SwiftUI
+import AVKit
+import UniformTypeIdentifiers
+
+struct DownloadRecord: Identifiable, Codable {
+    var id = UUID()
+    let name: String
+    let result: String
+    let date: Date
+}
+
+@MainActor final class MediaLibrary: ObservableObject {
+    @Published private(set) var files: [URL] = []
+    @Published private(set) var folders: [String] = []
+    @Published private(set) var busy = false
+    @Published private(set) var status = ""
+    @Published private(set) var history: [DownloadRecord] = []
+    private let historyKey = "jomonBox.downloadHistory.v1"
+    private let fm = FileManager.default
+    private var root: URL { fm.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: historyKey),
+           let records = try? JSONDecoder().decode([DownloadRecord].self, from: data) {
+            history = Array(records.prefix(100))
+        }
+    }
+
+    private func children(_ folder: URL) -> [URL] {
+        (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
+    }
+
+    private func validDirectory(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    private func mediaFiles(_ directory: URL) -> [URL] {
+        children(directory).filter {
+            guard let values = try? $0.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true &&
+                MediaDownload.extensions.contains($0.pathExtension.lowercased())
+        }
+    }
+
+    func refresh() {
+        folders = children(root).filter { validDirectory($0) }.map(\.lastPathComponent).sorted()
+        files = (mediaFiles(root) + folders.flatMap { mediaFiles(root.appendingPathComponent($0, isDirectory: true)) })
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    func files(in folder: String) -> [URL] {
+        let path = root.appendingPathComponent(folder, isDirectory: true).standardizedFileURL.path
+        return files.filter { $0.deletingLastPathComponent().standardizedFileURL.path == path }
+    }
+
+    private func directory(_ name: String) throws -> URL {
+        if name.isEmpty { return root }
+        let url = root.appendingPathComponent(name, isDirectory: true)
+        guard folders.contains(name), validDirectory(url) else {
+            throw MediaDownloadError(message: "保存先フォルダが見つかりません。")
+        }
+        return url
+    }
+
+    func createFolder(_ input: String) {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.hasPrefix("."), name.utf8.count <= 120,
+              name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil else {
+            status = "フォルダ名に使用できない文字があります。"
+            return
+        }
+        do {
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            guard !fm.fileExists(atPath: url.path) else {
+                throw MediaDownloadError(message: "同名のファイルまたはフォルダがあります。")
+            }
+            try fm.createDirectory(at: url, withIntermediateDirectories: false)
+            refresh()
+            status = "フォルダを作成しました"
+        } catch { status = error.localizedDescription }
+    }
+
+    func report(_ message: String) { status = message }
+
+    private func record(_ name: String, _ result: String) {
+        history.insert(DownloadRecord(name: name, result: result, date: Date()), at: 0)
+        history = Array(history.prefix(100))
+        persistHistory()
+    }
+
+    private func persistHistory() {
+        if let data = try? JSONEncoder().encode(history) { UserDefaults.standard.set(data, forKey: historyKey) }
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        persistHistory()
+    }
+
+    func save(address: String, name: String, folder: String, confirmed: Bool) async {
+        guard !busy, confirmed else { return }
+        guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
+            status = "HTTPSのURLを入力してください。"
+            return
+        }
+        busy = true
+        status = "保存中…"
+        defer { busy = false }
+        do {
+            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name)
+            refresh()
+            status = "保存完了"
+            record(saved.lastPathComponent, "完了")
+        } catch {
+            status = error.localizedDescription
+            record(name.isEmpty ? "動画・音声" : name, "失敗")
+        }
+    }
+
+    func importMedia(_ url: URL, folder: String) async {
+        guard !busy else { return }
+        busy = true
+        status = "取り込み中…"
+        defer { busy = false }
+        do {
+            _ = try await MediaDownload.importFile(url, folder: directory(folder))
+            refresh()
+            status = "保存完了"
+        } catch { status = error.localizedDescription }
+    }
+
+    func remove(_ file: URL) {
+        guard !busy, files.contains(file) else { return }
+        do { try fm.removeItem(at: file); refresh(); status = "削除しました" }
+        catch { status = error.localizedDescription }
+    }
+}
+
+struct FilesView: View {
+    @ObservedObject var library: MediaLibrary
+    @State private var folder = ""
+    @State private var showImporter = false
+    @State private var showNewFolder = false
+    @State private var folderName = ""
+    @State private var playing: URL?
+    @State private var deleting: URL?
+    @State private var showDelete = false
+
+    var body: some View {
+        List {
+            if !library.status.isEmpty || library.busy {
+                Section { LibraryStatus(library: library) }
+            }
+            if folder.isEmpty && !library.folders.isEmpty {
+                Section("フォルダ") {
+                    ForEach(library.folders, id: \.self) { name in
+                        Button { folder = name } label: {
+                            Label(name, systemImage: "folder")
+                                .foregroundStyle(.primary)
+                        }
+                    }
+                }
+            }
+            Section("保存済み") {
+                if library.files(in: folder).isEmpty {
+                    Text("ファイルがありません").foregroundStyle(.secondary)
+                }
+                ForEach(library.files(in: folder), id: \.self) { file in
+                    Button { playing = file } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "play.rectangle").foregroundStyle(Color.accentColor).font(.title2)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
+                                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .contextMenu {
+                        ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
+                        Button(role: .destructive) { deleting = file; showDelete = true } label: {
+                            Label("削除", systemImage: "trash")
+                        }.disabled(library.busy)
+                    }
+                }
+            }
+        }
+        .navigationTitle(folder.isEmpty ? "ファイル" : folder)
+        .toolbar {
+            if !folder.isEmpty {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { folder = "" } label: { Label("ファイル", systemImage: "chevron.left") }
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Button { folderName = ""; showNewFolder = true } label: { Label("新規フォルダ", systemImage: "folder.badge.plus") }
+                        .disabled(!folder.isEmpty)
+                    Button { showImporter = true } label: { Label("ファイルから取り込む", systemImage: "square.and.arrow.down") }
+                } label: { Image(systemName: "plus").accessibilityLabel("追加") }
+                .disabled(library.busy)
+            }
+        }
+        .onAppear { library.refresh() }
+        .alert("新規フォルダ", isPresented: $showNewFolder) {
+            TextField("フォルダ名", text: $folderName)
+            Button("作成") { library.createFolder(folderName) }
+            Button("キャンセル", role: .cancel) {}
+        }
+        .alert("ファイルを削除しますか？", isPresented: $showDelete) {
+            Button("削除", role: .destructive) { if let deleting { library.remove(deleting) }; deleting = nil }
+            Button("キャンセル", role: .cancel) { deleting = nil }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.movie, .audio], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                if let url = urls.first { let destination = folder; Task { await library.importMedia(url, folder: destination) } }
+            case .failure(let error): library.report(error.localizedDescription)
+            }
+        }
+        .sheet(isPresented: Binding(get: { playing != nil }, set: { if !$0 { playing = nil } })) {
+            if let file = playing { PlaybackView(file: file) }
+        }
+    }
+}
+
+struct PlaybackView: View {
+    let file: URL
+    @State private var player: AVPlayer?
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            VStack {
+                if let player { VideoPlayer(player: player) }
+                Text(file.lastPathComponent).font(.footnote).padding()
+            }
+            .navigationTitle("再生").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) { Button("閉じる") { dismiss() } }
+                ToolbarItem(placement: .navigationBarTrailing) { ShareLink(item: file) }
+            }
+            .onAppear { player = AVPlayer(url: file); player?.play() }
+            .onDisappear { player?.pause(); player = nil }
+        }
+    }
+}
+
+struct LibraryStatus: View {
+    @ObservedObject var library: MediaLibrary
+    var body: some View {
+        HStack {
+            if library.busy { ProgressView() }
+            Text(library.status).font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("saveStatus")
+            Spacer()
+        }
+    }
+}

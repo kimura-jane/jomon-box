@@ -61,7 +61,7 @@ enum MediaDownload {
         return (request, resolved.title)
     }
 
-    static func save(input: URL, folder: URL) async throws -> URL {
+    static func save(input: URL, folder: URL, preferredName: String = "") async throws -> URL {
         let (request, title) = try await request(for: input)
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -92,7 +92,7 @@ enum MediaDownload {
         defer { try? FileManager.default.removeItem(at: staging) }
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
-        return try place(staging, title: name, folder: folder)
+        return try place(staging, title: name, folder: folder, preferredName: preferredName)
     }
 
     static func importFile(_ input: URL, folder: URL) async throws -> URL {
@@ -117,12 +117,25 @@ enum MediaDownload {
         }
     }
 
-    private static func place(_ file: URL, title: String, folder: URL) throws -> URL {
-        let clean = title.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
+    private static func place(_ file: URL, title: String, folder: URL, preferredName: String = "") throws -> URL {
+        let explicit = !preferredName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var requested = explicit ? preferredName : title
+        if explicit, extensions.contains((requested as NSString).pathExtension.lowercased()) {
+            requested = (requested as NSString).deletingPathExtension
+        }
+        let clean = requested.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
             .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        let shortened = String(clean.prefix(40)).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        let name = shortened.isEmpty || shortened.utf8.count > 180 ? "動画" : shortened
-        let target = folder.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8))).appendingPathExtension(file.pathExtension)
+        var shortened = ""
+        for character in clean {
+            guard shortened.utf8.count + String(character).utf8.count <= 180 else { break }
+            shortened.append(character)
+        }
+        shortened = shortened.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        let name = shortened.isEmpty ? "動画" : shortened
+        let requestedTarget = folder.appendingPathComponent(name).appendingPathExtension(file.pathExtension)
+        // Preserve all existing files, including when a user reuses a filename.
+        let target = explicit && !FileManager.default.fileExists(atPath: requestedTarget.path) ? requestedTarget :
+            folder.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8))).appendingPathExtension(file.pathExtension)
         try FileManager.default.moveItem(at: file, to: target)
         return target
     }
