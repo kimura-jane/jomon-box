@@ -7,4 +7,15 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDevelopmentRegion' "$plist")"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist")" = AppIcon
 test -f "$app/ja.lproj/Localizable.strings"
 test -f "$app/ja.lproj/InfoPlist.strings"
-echo "AppIcon and Japanese localization verified in app bundle."
+python3 - "$plist" <<'PY'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as file:
+    info = plistlib.load(file)
+if info.get("CFBundlePackageType") != "APPL":
+    raise SystemExit("Main bundle is not an application")
+if not isinstance(info.get("UILaunchScreen"), dict):
+    raise SystemExit("Missing or invalid UILaunchScreen dictionary")
+PY
+echo "AppIcon, Japanese localization and launch screen verified in app bundle."

@@ -46,7 +46,7 @@ workflows:
     environment:
       xcode: latest
       vars:
-        APP_STORE_CONNECT_ALTOOL_ADDITIONAL_ARGUMENTS: "--apple-id 6850938912"
+        APP_STORE_CONNECT_ALTOOL_ADDITIONAL_ARGUMENTS: "--apple-id 6850938912 --bundle-id com.jomonbox.app --bundle-short-version-string 0.1.0"
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.jomonbox.app
@@ -88,8 +88,18 @@ workflows:
           test -f "$app/app/certifi/cacert.pem"
           test -f "$app/app/yt_dlp/__init__.py"
           test -d "$app/Frameworks/Python.framework"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$BUILD_NUMBER"
+          plist="$app/Info.plist"
+          bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          expected_version="$(awk '$1 == "MARKETING_VERSION:" { print $2 }' project.yml)"
+          test "$bundle_id" = com.jomonbox.app
+          test "$version" = "$expected_version"
+          test "$build" = "$BUILD_NUMBER"
           codesign --verify --deep --strict "$app"
+          # Use the verified main app metadata, never a nested Python framework's.
+          printf 'APP_STORE_CONNECT_ALTOOL_ADDITIONAL_ARGUMENTS=--apple-id 6850938912 --bundle-id %s --bundle-short-version-string %s --bundle-version %s\n' "$bundle_id" "$version" "$build" >> "$CM_ENV"
+          echo "Verified upload metadata: $bundle_id, $version ($build)"
     artifacts:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
