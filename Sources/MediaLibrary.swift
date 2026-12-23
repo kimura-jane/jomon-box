@@ -14,6 +14,7 @@ struct DownloadRecord: Identifiable, Codable {
     @Published private(set) var folders: [String] = []
     @Published private(set) var busy = false
     @Published private(set) var status = ""
+    @Published private(set) var downloadProgress: DownloadProgress?
     @Published private(set) var history: [DownloadRecord] = []
     private let historyKey = "jomonBox.downloadHistory.v1"
     private let fm = FileManager.default
@@ -106,14 +107,20 @@ struct DownloadRecord: Identifiable, Codable {
         }
         busy = true
         status = "保存中…"
-        defer { busy = false }
+        let progress = DownloadProgress()
+        downloadProgress = progress
+        defer { downloadProgress = nil; busy = false }
         do {
-            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name)
+            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name, progress: progress)
             refresh()
             status = "保存完了"
             record(saved.lastPathComponent, "完了")
         } catch {
-            status = error.localizedDescription
+            if (error as? URLError)?.code == .timedOut {
+                status = "通信がタイムアウトしました。もう一度お試しください。"
+            } else {
+                status = error.localizedDescription
+            }
             record(name.isEmpty ? "動画・音声" : name, "失敗")
         }
     }
@@ -286,11 +293,46 @@ struct PlaybackView: View {
 struct LibraryStatus: View {
     @ObservedObject var library: MediaLibrary
     var body: some View {
-        HStack {
-            if library.busy { ProgressView() }
-            Text(library.status).font(.footnote).foregroundStyle(.secondary)
-                .accessibilityIdentifier("saveStatus")
-            Spacer()
+        if let progress = library.downloadProgress {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let value = progress.snapshot()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(value.phase.rawValue)
+                            .accessibilityIdentifier("saveStatus")
+                        Spacer()
+                        if let percent = value.percent {
+                            Text("\(percent)%").monospacedDigit()
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    if let fraction = value.fraction {
+                        ProgressView(value: fraction).accessibilityLabel("ダウンロード進捗")
+                    }
+                    HStack {
+                        if value.phase.isTransfer {
+                            Text(bytes(value.received) + (value.expected > 0 ? " / " + bytes(value.expected) : " 受信済み"))
+                        }
+                        Spacer()
+                        Text(String(format: "%d:%02d 経過", value.elapsed / 60, value.elapsed % 60))
+                    }
+                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .font(.footnote)
+                .padding(.vertical, 4)
+            }
+        } else {
+            HStack {
+                if library.busy { ProgressView() }
+                Text(library.status).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("saveStatus")
+                Spacer()
+            }
         }
+    }
+
+    private func bytes(_ count: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
     }
 }
