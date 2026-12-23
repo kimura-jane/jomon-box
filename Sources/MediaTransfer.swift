@@ -35,11 +35,62 @@ final class DownloadProgress: @unchecked Sendable {
 
     private let lock = NSLock()
     private var state = Snapshot()
+    private let created = ProcessInfo.processInfo.systemUptime
+    private var lines: [String] = []
+    private var finished: Double?
+    private var requests = 0
+    private var reused = 0
+
+    func noteConnection(reusedConnection: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        requests += 1
+        if reusedConnection { reused += 1 }
+    }
+
+    func endTransfer() {
+        lock.lock()
+        defer { lock.unlock() }
+        finished = ProcessInfo.processInfo.systemUptime
+    }
+
+    private func transferLine(_ label: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let seconds = max(0.001, (finished ?? ProcessInfo.processInfo.systemUptime) - state.started)
+        let mb = Double(state.received) / 1_000_000
+        let connection = requests > 0 ? "・接続再利用 \(reused)/\(requests)" : ""
+        return String(format: "%@ %.1f秒・%.1f MB・%.2f MB/s", label, seconds, mb, mb / seconds) + connection
+    }
+
+    // Called under the parent lock. A pair owns two distinct child trackers.
+    private func currentLines() -> [String] {
+        let seconds = ProcessInfo.processInfo.systemUptime - state.started
+        if let pair {
+            return [pair.0.transferLine("映像"), pair.1.transferLine("音声")]
+        }
+        if state.phase.isTransfer {
+            let mb = Double(state.received) / 1_000_000
+            let connection = requests > 0 ? "・接続再利用 \(reused)/\(requests)" : ""
+            return [String(format: "受信 %.1f秒・%.1f MB・%.2f MB/s", seconds, mb, mb / max(seconds, 0.001)) + connection]
+        }
+        let label = state.phase == .preparing ? "準備" : (state.phase == .merging ? "結合" : "確認・保存")
+        return [String(format: "%@ %.1f秒", label, seconds)]
+    }
+
+    func summary() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let total = String(format: "合計 %.1f秒", ProcessInfo.processInfo.systemUptime - created)
+        return ([total] + lines + currentLines()).joined(separator: "\n")
+    }
+
     private var pair: (DownloadProgress, DownloadProgress)?
 
     func combine(_ video: DownloadProgress, _ sound: DownloadProgress) {
         lock.lock()
         defer { lock.unlock() }
+        lines += currentLines()
         state = Snapshot(phase: .pair)
         pair = (video, sound)
     }
@@ -47,8 +98,12 @@ final class DownloadProgress: @unchecked Sendable {
     func begin(_ phase: Phase) {
         lock.lock()
         defer { lock.unlock() }
+        if phase != .preparing { lines += currentLines() }
         pair = nil
         state = Snapshot(phase: phase)
+        finished = nil
+        requests = 0
+        reused = 0
     }
 
     func update(received: Int64, expected: Int64) {
@@ -88,19 +143,25 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
         self.continuation = continuation
     }
 
+    // Keep a single ephemeral connection pool. Task delegates remain independent.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForRequest = 40
+        config.timeoutIntervalForResource = 600
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
+
     static func fetch(_ request: URLRequest, progress: DownloadProgress, offset: Int64 = 0, total: Int64? = nil) async throws -> (URL, URLResponse) {
         let cancellation = Cancellation()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
-                let config = URLSessionConfiguration.ephemeral
-                config.httpShouldSetCookies = false
-                config.httpCookieStorage = nil
-                config.urlCredentialStorage = nil
-                config.timeoutIntervalForRequest = 40
-                config.timeoutIntervalForResource = 600
                 let delegate = MediaTransfer(progress: progress, offset: offset, total: total, continuation: continuation)
-                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
                 let task = session.downloadTask(with: request)
+                task.delegate = delegate
                 cancellation.start(task)
             }
         }, onCancel: { cancellation.cancel() })
@@ -168,8 +229,13 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
         }
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        for transaction in metrics.transactionMetrics where transaction.resourceFetchType == .networkLoad {
+            progress.noteConnection(reusedConnection: transaction.isReusedConnection)
+        }
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        defer { session.finishTasksAndInvalidate() }
         if let error {
             if case .success(let (file, _))? = result { try? FileManager.default.removeItem(at: file) }
             continuation.resume(throwing: error)
@@ -198,6 +264,7 @@ enum MediaParts {
 
     static func download(_ request: URLRequest, chunk: Int64?, progress: DownloadProgress,
                          fetch: Fetch = MediaTransfer.fetch) async throws -> Download {
+        defer { progress.endTransfer() }
         let fm = FileManager.default
         let output = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         var keep = false
@@ -221,6 +288,9 @@ enum MediaParts {
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 200 {
                 // If Range was ignored, use the complete response by itself.
+                if let count = try fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber {
+                    progress.update(received: count.int64Value, expected: count.int64Value)
+                }
                 returnFile = true
                 return (file, http)
             }

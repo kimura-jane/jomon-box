@@ -7,6 +7,7 @@ import threading
 import time
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def do_GET(self):
         n = 150001 if self.path == "/video" else 42001
         start, end = 0, n - 1

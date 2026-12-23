@@ -70,6 +70,11 @@ struct VerifyTransfer {
             try fm.removeItem(at: file)
         }
         precondition(progress.snapshot().received == 22 && progress.snapshot().percent == 100)
+        progress.begin(.merging)
+        progress.begin(.finishing)
+        let summary = progress.summary()
+        for label in ["準備", "映像", "音声", "結合", "確認・保存", "合計"] { precondition(summary.contains(label)) }
+        precondition(!summary.contains("https"))
         for bad in ["bytes 1-4/11", "bytes 0-3/2", "bytes 0-3/11", "invalid"] {
             do {
                 _ = try await MediaParts.download(request, chunk: 4, progress: progress) { _,_,_,_ in
@@ -109,6 +114,7 @@ struct VerifyTransfer {
             try check(result.0, 150001)
             try check(result.1!, 42001)
             precondition(progress.snapshot().received == 192002)
+            print(progress.summary())
             print("Loopback sequential and concurrent ranges (s)", middle.timeIntervalSince(start), finish.timeIntervalSince(middle))
         }
     }
