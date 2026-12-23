@@ -23,3 +23,22 @@ test -f "$CODESIGNING_FOLDER_PATH/app/media_resolver.py"
 test -f "$CODESIGNING_FOLDER_PATH/app/certifi/cacert.pem"
 test -f "$CODESIGNING_FOLDER_PATH/app/yt_dlp/__init__.py"
 test -d "$CODESIGNING_FOLDER_PATH/Frameworks/Python.framework"
+
+# BeeWare 3.14-b14 assigns this OpenSSL declaration to both extension modules:
+# https://github.com/beeware/Python-Apple-support/blob/3.14-b14/patch/Python/OpenSSL.xcprivacy
+# install_python signs generated bundles itself. Seal any added resource
+# with the same identity before Xcode signs the enclosing application.
+for module in _hashlib _ssl; do
+    bundle="$CODESIGNING_FOLDER_PATH/Frameworks/$module.framework"
+    manifest="$bundle/PrivacyInfo.xcprivacy"
+    test -f "$bundle/$module"
+    if [ ! -e "$manifest" ]; then
+        echo "Installing OpenSSL privacy manifest in $module.framework"
+        /usr/bin/install -m 0644 "$PROJECT_DIR/Privacy/OpenSSL.xcprivacy" "$manifest"
+        /usr/bin/codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:?Missing signing identity}" \
+            ${OTHER_CODE_SIGN_FLAGS:-} --timestamp=none --preserve-metadata=identifier,entitlements,flags \
+            --generate-entitlement-der "$bundle"
+    fi
+    /usr/bin/codesign --verify --strict "$bundle"
+done
+python3 "$PROJECT_DIR/Scripts/verify-python-privacy.py" "$CODESIGNING_FOLDER_PATH"
