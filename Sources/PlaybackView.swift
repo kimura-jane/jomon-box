@@ -6,7 +6,8 @@ struct PlaybackView: View {
     @Environment(\.scenePhase) private var scene
     @ObservedObject var library: MediaLibrary
     private var options = VideoOptions()
-    private let videos: [URL]
+    private let playlist: [URL]
+    private var videos: [URL] { playlist.filter { library.files.contains($0) } }
     @State private var file: URL
     @State private var player = AVPlayer()
     @State private var settings = false
@@ -16,11 +17,11 @@ struct PlaybackView: View {
     @State private var ended = false
     @State private var failed = false
     @State private var exporting: URL?
-    @State private var confirmDelete = false
+    @State private var pendingDeletion: URL?
 
     init(file: URL, siblings: [URL], library: MediaLibrary) {
         _file = State(initialValue: file)
-        videos = siblings.filter(\.isVideoFile)
+        playlist = siblings.filter(\.isVideoFile)
         self.library = library
     }
 
@@ -65,7 +66,7 @@ struct PlaybackView: View {
                         Button { exporting = file } label: {
                             Label("ファイルに保存", systemImage: "folder")
                         }.disabled(library.busy)
-                        Button(role: .destructive) { confirmDelete = true } label: {
+                        Button(role: .destructive) { pendingDeletion = file } label: {
                             Label("削除", systemImage: "trash")
                         }.disabled(library.busy)
                         if file.isVideoFile {
@@ -92,15 +93,23 @@ struct PlaybackView: View {
             .sheet(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } })) {
                 if let exporting { FileExportPicker(file: exporting) }
             }
-            .alert("ファイルを削除しますか？", isPresented: $confirmDelete) {
+            .alert("ファイルを削除しますか？", isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ), presenting: pendingDeletion) { selected in
                 Button("削除", role: .destructive) {
-                    guard !library.busy else { return }
-                    player.pause()
-                    player.replaceCurrentItem(with: nil)
-                    library.remove(file)
-                    dismiss()
+                    guard !library.busy, library.files.contains(selected) else { return }
+                    // Continuous playback may have advanced while the alert was open.
+                    if selected == file {
+                        player.pause()
+                        player.replaceCurrentItem(with: nil)
+                        dismiss()
+                    }
+                    library.remove(selected)
                 }
                 Button("キャンセル", role: .cancel) {}
+            } message: { selected in
+                Text(selected.lastPathComponent)
             }
         }
         .onAppear {
