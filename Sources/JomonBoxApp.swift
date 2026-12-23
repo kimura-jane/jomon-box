@@ -32,7 +32,6 @@ struct SettingsView: View {
     @State private var diagnostic = ""
     var body: some View {
         List {
-#if DEBUG
             Section("開発診断") {
                 Button("Python・yt-dlp 診断") { diagnostic = runDiagnostics() }
                     .accessibilityIdentifier("runDiagnostics")
@@ -43,7 +42,6 @@ struct SettingsView: View {
                         .accessibilityIdentifier("diagnosticOutput")
                 }
             }
-#endif
             Section("情報") {
                 Link("プライバシーポリシー", destination: URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html")!)
                 Link("お問い合わせ", destination: URL(string: "https://kimura-jane.github.io/jomon-box/support.html")!)

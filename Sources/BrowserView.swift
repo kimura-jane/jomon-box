@@ -235,7 +235,7 @@ struct ActiveBrowser: View {
                     Button {
                         if let current = page.url { draft = SaveDraft(address: current.absoluteString, name: MediaDownload.isPost(current) ? page.title : "") }
                     } label: { Label("このページから保存", systemImage: "arrow.down.to.line") }
-                    .disabled(page.url.map { !MediaDownload.isHTTPS($0) } ?? true)
+                    .disabled(page.loading || (page.url.map { !MediaDownload.isHTTPS($0) } ?? true))
                     Button { draft = SaveDraft() } label: { Label("URLから保存", systemImage: "link") }
                 } label: { Image(systemName: "arrow.down.circle").frame(width: 44, height: 44) }
                     .disabled(library.busy)
