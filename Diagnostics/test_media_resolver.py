@@ -22,6 +22,18 @@ class ResolverTests(unittest.TestCase):
                         {"ext": "webm"}, {"protocol": "m3u8_native"}, {"url": "http://example.org/x"},
                         {"_type": "playlist", "entries": []}):
             self.assertIn("error", select_result(sample(**changes)))
+    def test_split(self):
+        video = sample(acodec="none")
+        audio = sample(url="https://example.org/sound.m4a", ext="m4a", vcodec="none",
+                       http_headers={"Cookie": "secret", "User-Agent": "media"})
+        result = select_result(sample(requested_formats=[video, audio]))
+        self.assertEqual(result["url"], video["url"])
+        self.assertEqual(result["audioURL"], audio["url"])
+        self.assertEqual(result["audioHeaders"], {"User-Agent": "media"})
+        for change in ({"url": "http://example.org/a"}, {"has_drm": True}, {"acodec": "opus"},
+                       {"is_live": True}, {"fragments": [{}]}, {"protocol": "m3u8_native"}):
+            self.assertIn("error", select_result(sample(requested_formats=[video, dict(audio, **change)])))
+
     def test_headers(self):
         r = select_result(sample(http_headers={"User-Agent": "test", "Cookie": "secret",
                                                "Authorization": "secret", "Referer": "evil\nheader"}))

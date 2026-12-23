@@ -9,6 +9,8 @@ struct MediaDownloadError: LocalizedError {
 struct ResolvedMedia: Decodable {
     let url: URL?
     let headers: [String: String]?
+    let audioURL: URL?
+    let audioHeaders: [String: String]?
     let title: String?
     let error: String?
 }
@@ -39,9 +41,9 @@ enum MediaDownload {
         return sources.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func request(for input: URL) async throws -> (URLRequest, String?) {
+    static func request(for input: URL) async throws -> (URLRequest, String?, URLRequest?) {
         guard isHTTPS(input) else { throw MediaDownloadError(message: "HTTPSのURLを入力してください。") }
-        guard isPost(input) else { return (URLRequest(url: input), nil) }
+        guard isPost(input) else { return (URLRequest(url: input), nil, nil) }
         let raw = await Task.detached(priority: .userInitiated) {
             JBResolveMedia(input.absoluteString)
         }.value
@@ -52,17 +54,25 @@ enum MediaDownload {
         guard let url = resolved.url, isHTTPS(url) else {
             throw MediaDownloadError(message: "保存用URLを取得できませんでした。")
         }
+        if let audio = resolved.audioURL, !isHTTPS(audio) {
+            throw MediaDownloadError(message: "音声のURLが無効です。")
+        }
+        return (makeRequest(url, resolved.headers), resolved.title,
+                resolved.audioURL.map { makeRequest($0, resolved.audioHeaders) })
+    }
+
+    private static func makeRequest(_ url: URL, _ headers: [String: String]?) -> URLRequest {
         var request = URLRequest(url: url)
         let allowed = ["user-agent", "referer", "origin", "accept", "accept-language"]
-        for (name, value) in resolved.headers ?? [:] where allowed.contains(name.lowercased()) {
+        for (name, value) in headers ?? [:] where allowed.contains(name.lowercased()) {
             guard !value.contains("\r"), !value.contains("\n") else { continue }
             request.setValue(value, forHTTPHeaderField: name)
         }
-        return (request, resolved.title)
+        return request
     }
 
     static func save(input: URL, folder: URL, preferredName: String = "") async throws -> URL {
-        let (request, title) = try await request(for: input)
+        let (request, title, audio) = try await request(for: input)
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -90,6 +100,22 @@ enum MediaDownload {
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
         try FileManager.default.moveItem(at: temp, to: staging)
         defer { try? FileManager.default.removeItem(at: staging) }
+        if let audio {
+            let (sound, response) = try await session.download(for: audio)
+            defer { try? FileManager.default.removeItem(at: sound) }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let url = http.url, isHTTPS(url) else {
+                throw MediaDownloadError(message: "音声を取得できませんでした。")
+            }
+            let track = staging.deletingPathExtension().appendingPathExtension("m4a")
+            try FileManager.default.moveItem(at: sound, to: track)
+            defer { try? FileManager.default.removeItem(at: track) }
+            let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+            defer { try? FileManager.default.removeItem(at: output) }
+            try await MediaMux.combine(video: staging, audio: track, output: output)
+            try await validate(output, requireVideo: true)
+            return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName)
+        }
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
         return try place(staging, title: name, folder: folder, preferredName: preferredName)

@@ -5,7 +5,7 @@ import json
 from urllib.parse import urlsplit
 
 HOSTS = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com")
-FORMAT = "best[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]/best[ext=mp4][protocol=https]"
+FORMAT = "best[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]/bestvideo[ext=mp4][protocol=https][vcodec^=avc1]+bestaudio[ext=m4a][protocol=https][acodec^=mp4a]/best[ext=mp4][protocol=https]"
 
 def is_https(value):
     if not isinstance(value, str):
@@ -25,35 +25,53 @@ def supported_page(value):
 class QuietLogger:
     def debug(self, message):
         pass
+    needs_js = False
     def warning(self, message):
-        pass
+        if any(s in str(message).lower() for s in ("javascript runtime", "challenge solving failed", "signature extraction failed")):
+            self.needs_js = True
     def error(self, message):
         pass
+
+def safe_headers(info):
+    headers = {}
+    for key, value in (info.get("http_headers") or {}).items():
+        if (isinstance(key, str) and key.lower() in ("user-agent", "referer", "origin", "accept", "accept-language")
+                and isinstance(value, str) and "\r" not in value and "\n" not in value):
+            headers[key] = value
+    return headers
 
 def select_result(info):
     if not isinstance(info, dict) or info.get("_type") in ("playlist", "multi_video") or info.get("entries") is not None:
         return {"error": "複数の動画を含む投稿には未対応です。"}
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming") or info.get("has_drm"):
         return {"error": "ライブ配信・保護された動画には対応していません。"}
-    if (info.get("requested_formats") or info.get("ext") != "mp4"
+    parts = info.get("requested_formats")
+    if isinstance(parts, list) and len(parts) == 2 and all(isinstance(part, dict) for part in parts):
+        video, audio = parts
+        if (all(part.get("protocol") == "https" and is_https(part.get("url"))
+                and not any(part.get(k) for k in ("has_drm", "is_live", "fragments")) for part in parts)
+                and video.get("ext") == "mp4" and str(video.get("vcodec")).startswith("avc1")
+                and video.get("acodec") == "none" and audio.get("vcodec") == "none"
+                and audio.get("ext") == "m4a" and str(audio.get("acodec")).startswith("mp4a")):
+            return {"url": video["url"], "headers": safe_headers(video),
+                    "audioURL": audio["url"], "audioHeaders": safe_headers(audio),
+                    "title": str(info.get("title") or "動画")[:120]}
+    if (parts or info.get("ext") != "mp4"
             or info.get("protocol") != "https" or not is_https(info.get("url"))
             or info.get("vcodec") in (None, "none") or info.get("acodec") in (None, "none")):
-        return {"error": "映像と音声が一体化したMP4を取得できませんでした。"}
-    headers = {}
-    for key, value in (info.get("http_headers") or {}).items():
-        if (isinstance(key, str) and key.lower() in ("user-agent", "referer", "origin", "accept", "accept-language")
-                and isinstance(value, str) and "\r" not in value and "\n" not in value):
-            headers[key] = value
+        return {"error": "対応する映像・音声の組み合わせがありません（形式）。"}
+    headers = safe_headers(info)
     return {"url": info["url"], "headers": headers, "title": str(info.get("title") or "動画")[:120]}
 
 def resolve(url):
     if not supported_page(url):
         return {"error": "対応する投稿URLを入力してください。"}
+    logger = QuietLogger()
     try:
         import yt_dlp
         with yt_dlp.YoutubeDL({
             "format": FORMAT, "noplaylist": True, "quiet": True,
-            "cachedir": False, "logger": QuietLogger(), "socket_timeout": 20,
+            "cachedir": False, "logger": logger, "socket_timeout": 20,
             "extractor_retries": 1, "retries": 1, "skip_download": True,
             "nocheckcertificate": False, "js_runtimes": {}, "remote_components": set(),
             "allow_unplayable_formats": False,
@@ -64,8 +82,10 @@ def resolve(url):
         message = str(exc).lower()
         if any(s in message for s in ("sign in", "login", "private", "authentication", "403", "401", "geo")):
             return {"error": "公開・保存が許可された動画を使用してください。アクセスが制限されています。"}
-        if any(s in message for s in ("format", "javascript", "challenge", "signature")):
-            return {"error": "保存可能なMP4を取得できませんでした。JavaScript処理または形式が未対応です。"}
+        if any(s in message for s in ("javascript", "challenge", "signature")) or (logger.needs_js and "format" in message):
+            return {"error": "サイトのJavaScript処理に対応できませんでした（JS）。"}
+        if "format" in message:
+            return {"error": "対応するMP4または映像・音声の組み合わせがありません（形式）。"}
         if "certificate" in message or "ssl" in message:
             return {"error": "HTTPS証明書を確認できませんでした。"}
         return {"error": "動画情報を取得できませんでした。URL・通信・サイトの対応状況を確認してください。"}
