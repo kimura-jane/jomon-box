@@ -37,3 +37,64 @@ workflows:
     artifacts:
       - build/Build/Products/Debug-iphoneos/*.app
       - build-simulator/Diagnostics.xcresult
+
+  ios-testflight:
+    name: JOMON BOX TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    integrations:
+      app_store_connect: Codemagic
+    environment:
+      xcode: latest
+      python: 3.12
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.jomonbox.app
+    scripts:
+      - name: Prepare pinned iOS Python and yt-dlp
+        script: bash Scripts/prepare-python.sh
+      - name: Set build number and generate project
+        script: |
+          set -euo pipefail
+          case "${BUILD_NUMBER:-}" in
+            ''|*[!0-9]*) echo "Invalid Codemagic BUILD_NUMBER"; exit 1 ;;
+          esac
+          test "$BUILD_NUMBER" -ge 1
+          sed -i '' "s/^        CURRENT_PROJECT_VERSION: 1$/        CURRENT_PROJECT_VERSION: $BUILD_NUMBER/" project.yml
+          grep -F "CURRENT_PROJECT_VERSION: $BUILD_NUMBER" project.yml
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Test media selection and restrictions
+        script: python3 -m unittest discover -s Diagnostics -p 'test_*.py'
+      - name: Apply App Store signing profiles
+        script: xcode-project use-profiles
+      - name: Build signed IPA
+        script: |
+          xcode-project build-ipa --project JomonBox.xcodeproj --scheme JomonBox
+      - name: Verify signed IPA before upload
+        script: |
+          set -euo pipefail
+          ipa_count="$(find build/ios/ipa -maxdepth 1 -name '*.ipa' -type f | wc -l | tr -d ' ')"
+          test "$ipa_count" = 1
+          ipa="$(find build/ios/ipa -maxdepth 1 -name '*.ipa' -type f -print -quit)"
+          temp="$(mktemp -d)"
+          trap 'rm -rf "$temp"' EXIT
+          ditto -x -k "$ipa" "$temp"
+          app="$temp/Payload/JomonBox.app"
+          bash Scripts/verify-app-resources.sh "$app"
+          test -f "$app/embedded.mobileprovision"
+          test -f "$app/app/probe.py"
+          test -f "$app/app/media_resolver.py"
+          test -f "$app/app/certifi/cacert.pem"
+          test -f "$app/app/yt_dlp/__init__.py"
+          test -d "$app/Frameworks/Python.framework"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$BUILD_NUMBER"
+          codesign --verify --deep --strict "$app"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: false
+        submit_to_app_store: false
