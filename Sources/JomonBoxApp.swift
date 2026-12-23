@@ -31,6 +31,11 @@ struct ContentView: View {
 struct SettingsView: View {
     var body: some View {
         List {
+            Section {
+                NavigationLink { VideoSettings() } label: {
+                    Label("動画設定", systemImage: "play.rectangle")
+                }
+            }
             Section("情報") {
                 Link("プライバシーポリシー", destination: URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html")!)
                 Link("お問い合わせ", destination: URL(string: "https://kimura-jane.github.io/jomon-box/support.html")!)

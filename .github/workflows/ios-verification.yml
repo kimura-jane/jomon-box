@@ -28,7 +28,7 @@ jobs:
           python3 -m unittest discover -v -s Diagnostics -p 'test_*.py'
   verify:
     if: ${{ github.event.repository.private == false }}
-    runs-on: ${{ github.head_ref == 'fix/compact-media-choice' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -43,7 +43,7 @@ jobs:
         run: python3 -m unittest discover -s Diagnostics -p 'test_*.py'
       - name: Verify MP4 export with external audio
         run: |
-          swiftc -parse-as-library Sources/MediaMux.swift Tests/VerifyMux.swift -o "$RUNNER_TEMP/verify-mux"
+          swiftc -parse-as-library Sources/MediaMux.swift Sources/AudioExport.swift Sources/MediaFilename.swift Tests/VerifyMux.swift -o "$RUNNER_TEMP/verify-mux"
           "$RUNNER_TEMP/verify-mux"
       - name: Verify real download progress
         run: |
