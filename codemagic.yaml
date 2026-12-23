@@ -46,7 +46,7 @@ workflows:
     environment:
       xcode: latest
       vars:
-        APP_STORE_CONNECT_ALTOOL_ADDITIONAL_ARGUMENTS: "--apple-id 6850938912 --bundle-id com.jomonbox.app --bundle-short-version-string 0.1.0"
+        APP_STORE_CONNECT_ALTOOL_ADDITIONAL_ARGUMENTS: "--apple-id 6850938912 --bundle-id com.jomonbox.app --bundle-short-version-string 1.0.0"
       ios_signing:
         distribution_type: app_store
         bundle_identifier: com.jomonbox.app
