@@ -161,6 +161,7 @@ struct SaveDraft: Identifiable {
     let id = UUID()
     var address = ""
     var name = ""
+    var suggestion = ""
 }
 
 struct ActiveBrowser: View {
@@ -236,7 +237,7 @@ struct ActiveBrowser: View {
                 Button {
                     guard let current = page.webView.url, MediaDownload.isHTTPS(current) else { return }
                     addressFocused = false
-                    draft = SaveDraft(address: current.absoluteString, name: MediaDownload.isPost(current) ? page.title : "")
+                    draft = SaveDraft(address: current.absoluteString, suggestion: MediaDownload.isPost(current) ? page.title : "")
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.semibold))
@@ -265,6 +266,7 @@ struct SaveMediaView: View {
     @State var draft: SaveDraft
     @State private var folder = ""
     @State private var confirmed = true
+    @AppStorage("jomonBox.compactVideo") private var compactVideo = true
     @State private var message = ""
     @State private var createFolder = false
     @State private var folderName = ""
@@ -274,7 +276,8 @@ struct SaveMediaView: View {
         NavigationStack {
             Form {
                 Section("保存先") {
-                    TextField("ファイル名（自動）", text: $draft.name)
+                    TextField(draft.suggestion.isEmpty ? "ファイル名（自動）" : draft.suggestion, text: $draft.name)
+                        .accessibilityLabel("ファイル名（自動）")
                         .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .focused($focusedField, equals: "name").submitLabel(.done)
                         .onSubmit { focusedField = nil }
@@ -284,6 +287,13 @@ struct SaveMediaView: View {
                             Spacer()
                             Text(source.host ?? "").foregroundStyle(.secondary).lineLimit(1).accessibilityIdentifier("sourceHost")
                         }
+                    }
+                    if let source = URL(string: draft.address), MediaDownload.isPost(source) {
+                        Picker("画質", selection: $compactVideo) {
+                            Text("速度優先（360p優先）").tag(true)
+                            Text("従来の画質").tag(false)
+                        }
+                        .accessibilityIdentifier("downloadQuality")
                     }
                     Picker("フォルダ", selection: $folder) {
                         Text("ファイル").tag("")
@@ -322,9 +332,9 @@ struct SaveMediaView: View {
                         guard let url = URL(string: draft.address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
                             message = "HTTPSのURLを入力してください。"; return
                         }
-                        let value = draft, destination = folder, allowed = confirmed
+                        let value = draft, destination = folder, allowed = confirmed, compact = compactVideo
                         dismiss()
-                        Task { await library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed) }
+                        Task { await library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed, compact: compact) }
                     }
                     .disabled(library.busy || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("saveMedia")

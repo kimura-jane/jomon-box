@@ -99,7 +99,7 @@ struct DownloadRecord: Identifiable, Codable {
         persistHistory()
     }
 
-    func save(address: String, name: String, folder: String, confirmed: Bool) async {
+    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool) async {
         guard !busy, confirmed else { return }
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
             status = "HTTPSのURLを入力してください。"
@@ -111,7 +111,7 @@ struct DownloadRecord: Identifiable, Codable {
         downloadProgress = progress
         defer { downloadProgress = nil; busy = false }
         do {
-            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name, progress: progress)
+            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name, compact: compact, progress: progress)
             refresh()
             status = "保存完了"
             record(saved.lastPathComponent, "完了")

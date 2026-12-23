@@ -11,9 +11,24 @@ concurrency:
   group: ios-prototype-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  media-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify video titles and duplicate files
+        run: |
+          swiftc -parse-as-library Sources/MediaFilename.swift Tests/VerifyFilename.swift -o "$RUNNER_TEMP/verify-name"
+          "$RUNNER_TEMP/verify-name"
+      - name: Verify selection using bundled yt-dlp version
+        run: |
+          python3 -m pip install --no-deps --require-hashes --only-binary=:all: --target Vendor/app -r Scripts/python-requirements.txt
+          python3 -m unittest discover -v -s Diagnostics -p 'test_*.py'
   verify:
     if: ${{ github.event.repository.private == false }}
-    runs-on: macos-26
+    runs-on: ${{ github.head_ref == 'fix/compact-media-choice' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

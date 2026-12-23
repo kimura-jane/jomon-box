@@ -7,6 +7,15 @@ from urllib.parse import urlsplit
 HOSTS = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com")
 FORMAT = "best[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]/bestvideo[ext=mp4][protocol=https][vcodec^=avc1]+bestaudio[ext=m4a][protocol=https][acodec^=mp4a]/best[ext=mp4][protocol=https]"
 
+# Try smaller compatible streams first. Fall back to the original selection
+# when the provider has no low-resolution HTTPS MP4.
+def compact_formats(height):
+    video = f"[ext=mp4][protocol=https][vcodec^=avc1][height<={height}]"
+    audio = "bestaudio[ext=m4a][protocol=https][acodec^=mp4a]"
+    return f"best{video}[acodec^=mp4a]/bestvideo{video}+{audio}"
+
+FAST_FORMAT = "/".join((compact_formats(360), compact_formats(480), FORMAT))
+
 def is_https(value):
     if not isinstance(value, str):
         return False
@@ -63,14 +72,14 @@ def select_result(info):
     headers = safe_headers(info)
     return {"url": info["url"], "headers": headers, "title": str(info.get("title") or "動画")[:120]}
 
-def resolve(url):
+def resolve(url, compact=False):
     if not supported_page(url):
         return {"error": "対応する投稿URLを入力してください。"}
     logger = QuietLogger()
     try:
         import yt_dlp
         with yt_dlp.YoutubeDL({
-            "format": FORMAT, "noplaylist": True, "quiet": True,
+            "format": FAST_FORMAT if compact else FORMAT, "noplaylist": True, "quiet": True,
             "cachedir": False, "logger": logger, "socket_timeout": 20,
             "extractor_retries": 1, "retries": 1, "skip_download": True,
             "nocheckcertificate": False, "js_runtimes": {}, "remote_components": set(),
@@ -92,3 +101,6 @@ def resolve(url):
 
 def resolve_json(url):
     return json.dumps(resolve(url), ensure_ascii=False)
+
+def resolve_compact_json(url):
+    return json.dumps(resolve(url, compact=True), ensure_ascii=False)
