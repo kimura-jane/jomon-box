@@ -315,6 +315,9 @@ struct LibraryStatus: View {
                             Text(bytes(value.received) + (value.expected > 0 ? " / " + bytes(value.expected) : " 受信済み"))
                         }
                         Spacer()
+                        if value.phase.isTransfer && value.elapsed > 0 {
+                            Text(String(format: "%.2f MB/s", value.bytesPerSecond / 1_000_000))
+                        }
                         Text(String(format: "%d:%02d 経過", value.elapsed / 60, value.elapsed % 60))
                     }
                     .font(.caption).foregroundStyle(.secondary).monospacedDigit()

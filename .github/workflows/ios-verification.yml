@@ -48,7 +48,7 @@ jobs:
       - name: Verify real download progress
         run: |
           swiftc -parse-as-library Sources/MediaTransfer.swift Tests/VerifyTransfer.swift -o "$RUNNER_TEMP/verify-transfer"
-          "$RUNNER_TEMP/verify-transfer"
+          python3 Tests/transfer_fixture.py "$RUNNER_TEMP/verify-transfer"
       - name: Compile for device without signing
         run: |
           xcodebuild -project JomonBox.xcodeproj -scheme JomonBox -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build

@@ -41,6 +41,11 @@ class QuietLogger:
     def error(self, message):
         pass
 
+def chunk_size(info):
+    options = info.get("downloader_options")
+    size = options.get("http_chunk_size") if isinstance(options, dict) else None
+    return min(size, 10 << 20) if type(size) is int and size >= 65536 else None
+
 def safe_headers(info):
     headers = {}
     for key, value in (info.get("http_headers") or {}).items():
@@ -63,6 +68,7 @@ def select_result(info):
                 and video.get("acodec") == "none" and audio.get("vcodec") == "none"
                 and audio.get("ext") == "m4a" and str(audio.get("acodec")).startswith("mp4a")):
             return {"url": video["url"], "headers": safe_headers(video),
+                    "chunk": chunk_size(video), "audioChunk": chunk_size(audio),
                     "audioURL": audio["url"], "audioHeaders": safe_headers(audio),
                     "title": str(info.get("title") or "動画")[:120]}
     if (parts or info.get("ext") != "mp4"
@@ -70,7 +76,7 @@ def select_result(info):
             or info.get("vcodec") in (None, "none") or info.get("acodec") in (None, "none")):
         return {"error": "対応する映像・音声の組み合わせがありません（形式）。"}
     headers = safe_headers(info)
-    return {"url": info["url"], "headers": headers, "title": str(info.get("title") or "動画")[:120]}
+    return {"url": info["url"], "headers": headers, "chunk": chunk_size(info), "title": str(info.get("title") or "動画")[:120]}
 
 def resolve(url, compact=False):
     if not supported_page(url):

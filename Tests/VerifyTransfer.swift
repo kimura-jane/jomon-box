@@ -3,6 +3,10 @@ import Foundation
 @main
 struct VerifyTransfer {
     static func main() async throws {
+        try await verifyParts()
+        if let host = ProcessInfo.processInfo.environment["TEST_MEDIA_HOST"] {
+            try await benchmark(host)
+        }
         let progress = DownloadProgress()
         precondition(progress.snapshot().fraction == nil)
         progress.begin(.video)
@@ -35,5 +39,77 @@ struct VerifyTransfer {
         progress.begin(.finishing)
         precondition(progress.snapshot().percent == nil)
         print("Verified real download byte counts and phase transitions")
+    }
+
+    static func verifyParts() async throws {
+        let url = URL(string: "https://example.org/media")!
+        let request = URLRequest(url: url)
+        let progress = DownloadProgress()
+        let fm = FileManager.default
+        let original = Data(0..<11)
+        func fixture(_ data: Data, _ code: Int, _ range: String) throws -> MediaParts.Download {
+            let file = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try data.write(to: file)
+            let http = HTTPURLResponse(url: url, statusCode: code, httpVersion: nil,
+                headerFields: ["Content-Range": range, "ETag": "\"a\""])!
+            return (file, http)
+        }
+        let fetch: MediaParts.Fetch = { req, _, offset, total in
+            let end = min(offset + 4, 11)
+            precondition(req.value(forHTTPHeaderField: "Range") == "bytes=\(offset)-\(end-1)")
+            if offset > 0 {
+                precondition(total == 11 && req.value(forHTTPHeaderField: "If-Range") == "\"a\"")
+            }
+            return try fixture(original.subdata(in: Int(offset)..<Int(end)), 206, "bytes \(offset)-\(end-1)/11")
+        }
+        let (video, audio) = try await MediaParts.receive(request, audio: request, chunk: 4, audioChunk: 4,
+                                                         progress: progress, fetch: fetch)
+        for file in [video.0, audio!.0] {
+            let data = try Data(contentsOf: file)
+            precondition(data == original)
+            try fm.removeItem(at: file)
+        }
+        precondition(progress.snapshot().received == 22 && progress.snapshot().percent == 100)
+        for bad in ["bytes 1-4/11", "bytes 0-3/2", "bytes 0-3/11", "invalid"] {
+            do {
+                _ = try await MediaParts.download(request, chunk: 4, progress: progress) { _,_,_,_ in
+                    try fixture(Data([0,1]), 206, bad)
+                }
+                fatalError("invalid partial response accepted")
+            } catch is URLError {}
+        }
+        let (full, _) = try await MediaParts.download(request, chunk: 4, progress: progress) { _,_,offset,_ in
+            if offset == 0 { return try fixture(original.prefix(4), 206, "bytes 0-3/11") }
+            return try fixture(original, 200, "")
+        }
+        let data = try Data(contentsOf: full)
+        precondition(data == original)
+        try fm.removeItem(at: full)
+    }
+
+    static func benchmark(_ host: String) async throws {
+        let video = URLRequest(url: URL(string: host + "/video")!)
+        let audio = URLRequest(url: URL(string: host + "/audio")!)
+        let progress = DownloadProgress()
+        func check(_ pair: MediaParts.Download, _ length: Int) throws {
+            defer { try? FileManager.default.removeItem(at: pair.0) }
+            let bytes = try Data(contentsOf: pair.0)
+            precondition(bytes == Data((0..<length).map { UInt8(truncatingIfNeeded: $0) }))
+        }
+        for _ in 0..<3 {
+            let start = Date()
+            let v = try await MediaTransfer.fetch(video, progress: progress)
+            let a = try await MediaTransfer.fetch(audio, progress: progress)
+            let middle = Date()
+            let result = try await MediaParts.receive(video, audio: audio, chunk: 65536,
+                                                       audioChunk: 65536, progress: progress)
+            let finish = Date()
+            try check(v, 150001)
+            try check(a, 42001)
+            try check(result.0, 150001)
+            try check(result.1!, 42001)
+            precondition(progress.snapshot().received == 192002)
+            print("Loopback sequential and concurrent ranges (s)", middle.timeIntervalSince(start), finish.timeIntervalSince(middle))
+        }
     }
 }
