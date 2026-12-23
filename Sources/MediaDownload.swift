@@ -28,11 +28,11 @@ enum MediaDownload {
         return sources.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func request(for input: URL) async throws -> (URLRequest, String?, URLRequest?) {
+    static func request(for input: URL, compact: Bool) async throws -> (URLRequest, String?, URLRequest?) {
         guard isHTTPS(input) else { throw MediaDownloadError(message: "HTTPSのURLを入力してください。") }
         guard isPost(input) else { return (URLRequest(url: input), nil, nil) }
         let raw = await Task.detached(priority: .userInitiated) {
-            JBResolveMedia(input.absoluteString)
+            compact ? JBResolveCompactMedia(input.absoluteString) : JBResolveMedia(input.absoluteString)
         }.value
         guard let resolved = try? JSONDecoder().decode(ResolvedMedia.self, from: Data(raw.utf8)) else {
             throw MediaDownloadError(message: "動画取得エンジンを起動できませんでした。")
@@ -58,9 +58,9 @@ enum MediaDownload {
         return request
     }
 
-    static func save(input: URL, folder: URL, preferredName: String = "", progress: DownloadProgress = DownloadProgress()) async throws -> URL {
+    static func save(input: URL, folder: URL, preferredName: String = "", compact: Bool = false, progress: DownloadProgress = DownloadProgress()) async throws -> URL {
         progress.begin(.preparing)
-        let (request, title, audio) = try await request(for: input)
+        let (request, title, audio) = try await request(for: input, compact: compact)
         progress.begin(audio == nil ? .media : .video)
         let (temp, response) = try await MediaTransfer.fetch(request, progress: progress)
         defer { try? FileManager.default.removeItem(at: temp) }

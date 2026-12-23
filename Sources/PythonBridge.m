@@ -98,3 +98,7 @@ NSString *JBPythonProbe(void) {
 NSString *JBResolveMedia(NSString *url) {
     return callPython("media_resolver", "resolve_json", url);
 }
+
+NSString *JBResolveCompactMedia(NSString *url) {
+    return callPython("media_resolver", "resolve_compact_json", url);
+}

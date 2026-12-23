@@ -39,5 +39,31 @@ class ResolverTests(unittest.TestCase):
                                                "Authorization": "secret", "Referer": "evil\nheader"}))
         self.assertEqual(r["headers"], {"User-Agent": "test"})
 
+    def test_speed_choice_with_bundled_selector(self):
+        import sys
+        from pathlib import Path
+        vendor = Path(__file__).resolve().parents[1] / "Vendor" / "app"
+        if not (vendor / "yt_dlp").exists():
+            self.skipTest("Run prepare-python.sh first")
+        sys.path.insert(0, str(vendor))
+        self.addCleanup(sys.path.pop, 0)
+        from yt_dlp import YoutubeDL
+        from media_resolver import FORMAT, FAST_FORMAT
+        audio = sample(format_id="a", ext="m4a", vcodec="none", abr=128)
+        low = sample(format_id="360", height=360, acodec="none", filesize=20000000)
+        mid = sample(format_id="480", height=480, acodec="none")
+        high = sample(format_id="1080", height=1080, acodec="none", filesize=81600000)
+        combined = sample(format_id="combined", height=360)
+        with YoutubeDL({"quiet": True, "cachedir": False}) as ydl:
+            def pick(selector, formats):
+                select = ydl.build_format_selector(selector)
+                result = next(iter(select(dict(formats=formats, incomplete_formats=False, has_merged_format=False))))
+                return result["format_id"]
+            self.assertEqual(pick(FORMAT, [audio, low, high]), "1080+a")
+            self.assertEqual(pick(FAST_FORMAT, [audio, low, high]), "360+a")
+            self.assertEqual(pick(FAST_FORMAT, [audio, mid, high]), "480+a")
+            self.assertEqual(pick(FAST_FORMAT, [audio, high]), "1080+a")
+            self.assertEqual(pick(FAST_FORMAT, [audio, combined, low, high]), "combined")
+
 if __name__ == "__main__":
     unittest.main()
