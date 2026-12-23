@@ -15,6 +15,16 @@ class ResolverTests(unittest.TestCase):
         for url in ("http://youtube.com/example", "https://youtube.com.evil.org", "https://user@youtube.com/watch", "https://example.org"):
             self.assertFalse(supported_page(url))
             self.assertIn("error", resolve(url))
+    def test_chunk_hints(self):
+        opts = {"http_chunk_size": 10 << 20}
+        self.assertEqual(select_result(sample(downloader_options=opts))["chunk"], 10 << 20)
+        for size in (0, True, "10M", -1):
+            self.assertIsNone(select_result(sample(downloader_options={"http_chunk_size": size}))["chunk"])
+        video = sample(acodec="none", downloader_options=opts)
+        audio = sample(ext="m4a", vcodec="none", downloader_options={"http_chunk_size": 1048576})
+        result = select_result(sample(requested_formats=[video, audio]))
+        self.assertEqual((result["chunk"], result["audioChunk"]), (10 << 20, 1048576))
+
     def test_progressive(self):
         self.assertEqual(select_result(sample())["url"], "https://example.org/allowed.mp4")
     def test_reject_unsupported(self):

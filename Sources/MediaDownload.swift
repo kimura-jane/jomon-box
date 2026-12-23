@@ -9,6 +9,8 @@ struct MediaDownloadError: LocalizedError {
 struct ResolvedMedia: Decodable {
     let url: URL?
     let headers: [String: String]?
+    let chunk: Int64?
+    let audioChunk: Int64?
     let audioURL: URL?
     let audioHeaders: [String: String]?
     let title: String?
@@ -28,9 +30,9 @@ enum MediaDownload {
         return sources.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func request(for input: URL, compact: Bool) async throws -> (URLRequest, String?, URLRequest?) {
+    static func request(for input: URL, compact: Bool) async throws -> (URLRequest, String?, URLRequest?, Int64?, Int64?) {
         guard isHTTPS(input) else { throw MediaDownloadError(message: "HTTPSのURLを入力してください。") }
-        guard isPost(input) else { return (URLRequest(url: input), nil, nil) }
+        guard isPost(input) else { return (URLRequest(url: input), nil, nil, nil, nil) }
         let raw = await Task.detached(priority: .userInitiated) {
             compact ? JBResolveCompactMedia(input.absoluteString) : JBResolveMedia(input.absoluteString)
         }.value
@@ -45,7 +47,7 @@ enum MediaDownload {
             throw MediaDownloadError(message: "音声のURLが無効です。")
         }
         return (makeRequest(url, resolved.headers), resolved.title,
-                resolved.audioURL.map { makeRequest($0, resolved.audioHeaders) })
+                resolved.audioURL.map { makeRequest($0, resolved.audioHeaders) }, resolved.chunk, resolved.audioChunk)
     }
 
     private static func makeRequest(_ url: URL, _ headers: [String: String]?) -> URLRequest {
@@ -60,11 +62,12 @@ enum MediaDownload {
 
     static func save(input: URL, folder: URL, preferredName: String = "", compact: Bool = false, progress: DownloadProgress = DownloadProgress()) async throws -> URL {
         progress.begin(.preparing)
-        let (request, title, audio) = try await request(for: input, compact: compact)
-        progress.begin(audio == nil ? .media : .video)
-        let (temp, response) = try await MediaTransfer.fetch(request, progress: progress)
+        let (request, title, audio, chunk, audioChunk) = try await request(for: input, compact: compact)
+        let ((temp, response), audioFile) = try await MediaParts.receive(
+            request, audio: audio, chunk: chunk, audioChunk: audioChunk, progress: progress)
+        defer { if let audioFile { try? FileManager.default.removeItem(at: audioFile.0) } }
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+        guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode),
               let final = http.url, isHTTPS(final) else {
             throw MediaDownloadError(message: "ダウンロードに失敗しました。")
         }
@@ -81,11 +84,8 @@ enum MediaDownload {
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
         try FileManager.default.moveItem(at: temp, to: staging)
         defer { try? FileManager.default.removeItem(at: staging) }
-        if let audio {
-            progress.begin(.audio)
-            let (sound, response) = try await MediaTransfer.fetch(audio, progress: progress)
-            defer { try? FileManager.default.removeItem(at: sound) }
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+        if let (sound, response) = audioFile {
+            guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode),
                   let url = http.url, isHTTPS(url) else {
                 throw MediaDownloadError(message: "音声を取得できませんでした。")
             }
