@@ -369,6 +369,13 @@ struct DownloadHistoryView: View {
                             Text(record.result).foregroundStyle(record.result == "完了" ? Color.secondary : Color.red)
                             Text(record.date, style: .date).foregroundStyle(.secondary)
                         }.font(.caption)
+                        if let timing = record.timing {
+                            DisclosureGroup("所要時間") {
+                                Text(timing).font(.caption.monospacedDigit())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }.font(.subheadline)
+                        }
                     }
                 }
             }

@@ -7,6 +7,7 @@ struct DownloadRecord: Identifiable, Codable {
     let name: String
     let result: String
     let date: Date
+    var timing: String? = nil
 }
 
 @MainActor final class MediaLibrary: ObservableObject {
@@ -84,8 +85,8 @@ struct DownloadRecord: Identifiable, Codable {
 
     func report(_ message: String) { status = message }
 
-    private func record(_ name: String, _ result: String) {
-        history.insert(DownloadRecord(name: name, result: result, date: Date()), at: 0)
+    private func record(_ name: String, _ result: String, timing: String) {
+        history.insert(DownloadRecord(name: name, result: result, date: Date(), timing: timing), at: 0)
         history = Array(history.prefix(100))
         persistHistory()
     }
@@ -114,14 +115,14 @@ struct DownloadRecord: Identifiable, Codable {
             let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name, compact: compact, progress: progress)
             refresh()
             status = "保存完了"
-            record(saved.lastPathComponent, "完了")
+            record(saved.lastPathComponent, "完了", timing: progress.summary())
         } catch {
             if (error as? URLError)?.code == .timedOut {
                 status = "通信がタイムアウトしました。もう一度お試しください。"
             } else {
                 status = error.localizedDescription
             }
-            record(name.isEmpty ? "動画・音声" : name, "失敗")
+            record(name.isEmpty ? "動画・音声" : name, "失敗", timing: progress.summary())
         }
     }
 
