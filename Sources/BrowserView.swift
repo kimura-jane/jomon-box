@@ -177,6 +177,12 @@ struct ActiveBrowser: View {
     @State private var showingHistory = false
     @FocusState private var addressFocused: Bool
 
+    private var savePageURL: URL? {
+        guard !library.busy, !page.loading, let url = page.url,
+              MediaDownload.isHTTPS(url) else { return nil }
+        return url
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -235,16 +241,18 @@ struct ActiveBrowser: View {
                 Button { showingHistory = true } label: { Image(systemName: "clock").frame(width: 44, height: 44) }
                     .accessibilityLabel("保存履歴")
                 Button {
-                    guard let current = page.webView.url, MediaDownload.isHTTPS(current) else { return }
+                    guard let current = savePageURL else { return }
                     addressFocused = false
                     draft = SaveDraft(address: current.absoluteString, suggestion: MediaDownload.isPost(current) ? page.title : "")
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.semibold))
                         Text("保存").font(.caption2)
-                    }.frame(width: 48, height: 44)
+                    }
+                    .frame(width: 48, height: 44)
+                    .contentShape(Rectangle())
                 }
-                .disabled(library.busy || page.loading || page.url == nil)
+                .disabled(savePageURL == nil)
                 .accessibilityLabel("ダウンロード")
                 .accessibilityIdentifier("downloadPage")
             }.font(.title3).padding(.horizontal, 8)
