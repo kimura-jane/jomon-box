@@ -6,6 +6,10 @@ final class DiagnosticsTests: XCTestCase {
     private func confirmPermission(_ app: XCUIApplication) {
         let permission = app.buttons["permissionConfirm"]
         XCTAssertTrue(permission.waitForExistence(timeout: 10))
+        XCTAssertEqual(permission.value as? String, "確認済み")
+        XCTAssertTrue(app.buttons["saveMedia"].isEnabled)
+        permission.tap()
+        XCTAssertFalse(app.buttons["saveMedia"].isEnabled)
         XCTAssertEqual(permission.value as? String, "未確認")
         permission.tap()
         let confirmed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "確認済み"), object: permission)
@@ -13,40 +17,35 @@ final class DiagnosticsTests: XCTestCase {
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["saveMedia"])
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
     }
-    private func openURLForm(_ app: XCUIApplication) {
+    private func enterAddress(_ app: XCUIApplication, _ url: String) {
         app.tabBars.buttons["ブラウザ"].tap()
-        let button = app.buttons["URLから保存"]
-        XCTAssertTrue(button.waitForExistence(timeout: 10))
-        button.tap()
+        let address = app.textFields["browserAddress"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["URLから保存"].exists)
+        address.tap()
+        address.typeText(url + "\n")
+    }
+    private func openSample(_ app: XCUIApplication) {
+        enterAddress(app, "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")
+        XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
     }
     func testSaveRequiresPermissionAndValidURL() throws {
         let app = XCUIApplication()
         app.launch()
-        openURLForm(app)
-        let save = app.buttons["saveMedia"]
-        XCTAssertTrue(save.waitForExistence(timeout: 15))
-        XCTAssertFalse(save.isEnabled)
-        let field = app.textFields["mediaURL"]
-        field.tap()
-        field.typeText("http://example.org/video.mp4")
-        field.typeText("\n")
-        XCTAssertFalse(save.isEnabled)
+        enterAddress(app, "http://example.org/video.mp4")
+        XCTAssertTrue(app.staticTexts["browserError"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["browserError"].label.contains("HTTPS"))
+        XCTAssertFalse(app.buttons["saveMedia"].exists)
+        app.terminate()
+        app.launch()
+        openSample(app)
         confirmPermission(app)
-        XCTAssertTrue(save.isEnabled)
-        save.tap()
-        XCTAssertTrue(app.staticTexts["saveStatus"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["saveStatus"].label.contains("HTTPS"))
     }
 
     func testHTTPSDownloadStoresPlayableMP4() throws {
         let app = XCUIApplication()
         app.launch()
-        openURLForm(app)
-        let field = app.textFields["mediaURL"]
-        XCTAssertTrue(field.waitForExistence(timeout: 15))
-        field.tap()
-        field.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")
-        field.typeText("\n")
+        openSample(app)
         confirmPermission(app)
         let save = app.buttons["saveMedia"]
         XCTAssertTrue(save.isEnabled)
@@ -69,20 +68,16 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
         address.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md\n")
-        let menu = app.buttons["保存メニュー"]
+        let menu = app.buttons["downloadPage"]
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
         // The toolbar must remain accessible while navigation completes.
         let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: app.buttons["再読み込み"])
         XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 30), .completed)
         menu.tap()
-        let savePage = app.buttons["このページから保存"]
-        XCTAssertTrue(savePage.waitForExistence(timeout: 10))
-        XCTAssertTrue(savePage.isEnabled)
-        savePage.tap()
-        let field = app.textFields["mediaURL"]
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
-        XCTAssertTrue((field.value as? String ?? "").contains("README.md"))
-        XCTAssertFalse(app.buttons["saveMedia"].isEnabled)
+        XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["saveMedia"].isEnabled)
+        XCTAssertEqual(app.staticTexts["sourceHost"].label, "raw.githubusercontent.com")
+        XCTAssertFalse(app.textFields["mediaURL"].exists)
         app.buttons["新規フォルダ"].tap()
         let name = app.alerts.textFields.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10))
@@ -97,10 +92,7 @@ final class DiagnosticsTests: XCTestCase {
     func testCustomFilenameAndFolder() throws {
         let app = XCUIApplication()
         app.launch()
-        openURLForm(app)
-        let field = app.textFields["mediaURL"]
-        field.tap()
-        field.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4\n")
+        openSample(app)
         let filename = app.textFields["ファイル名（自動）"]
         filename.tap()
         filename.typeText("custom.mp4\n")

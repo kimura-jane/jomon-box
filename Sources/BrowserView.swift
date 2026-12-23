@@ -66,6 +66,10 @@ import WebKit
             return
         }
         error = ""
+        if MediaDownload.extensions.contains(destination.pathExtension.lowercased()), !MediaDownload.isPost(destination) {
+            offeredURL = destination
+            return
+        }
         webView.load(URLRequest(url: destination))
     }
 
@@ -192,7 +196,7 @@ struct ActiveBrowser: View {
             }.padding(.horizontal, 12).padding(.vertical, 4)
 
             if !page.error.isEmpty {
-                Text(page.error).font(.footnote).foregroundStyle(.secondary)
+                Text(page.error).accessibilityIdentifier("browserError").font(.footnote).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
             }
             if page.url == nil && !page.loading {
@@ -201,11 +205,7 @@ struct ActiveBrowser: View {
                         HStack { Label("YouTube", systemImage: "play.rectangle"); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
                             .frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle())
                     }
-                    Divider()
-                    Button { draft = SaveDraft() } label: {
-                        HStack { Label("URLから保存", systemImage: "link"); Spacer(); Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary) }
-                            .frame(minHeight: 44).padding(.horizontal, 8).contentShape(Rectangle())
-                    }.disabled(library.busy)
+
                     Spacer()
                 }.padding(.horizontal, 12).padding(.top, 16).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -233,20 +233,19 @@ struct ActiveBrowser: View {
                 Spacer()
                 Button { showingHistory = true } label: { Image(systemName: "clock").frame(width: 44, height: 44) }
                     .accessibilityLabel("保存履歴")
-                Menu {
-                    Button {
-                        if let current = page.url { draft = SaveDraft(address: current.absoluteString, name: MediaDownload.isPost(current) ? page.title : "") }
-                    } label: { Label("このページから保存", systemImage: "arrow.down.to.line") }
-                    .disabled(page.loading || (page.url.map { !MediaDownload.isHTTPS($0) } ?? true))
-                    Button { draft = SaveDraft() } label: { Label("URLから保存", systemImage: "link") }
+                Button {
+                    guard let current = page.webView.url, MediaDownload.isHTTPS(current) else { return }
+                    addressFocused = false
+                    draft = SaveDraft(address: current.absoluteString, name: MediaDownload.isPost(current) ? page.title : "")
                 } label: {
                     VStack(spacing: 2) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.semibold))
                         Text("保存").font(.caption2)
                     }.frame(width: 48, height: 44)
                 }
-                    .disabled(library.busy)
-                    .accessibilityLabel("保存メニュー")
+                .disabled(library.busy || page.loading || page.url == nil)
+                .accessibilityLabel("ダウンロード")
+                .accessibilityIdentifier("downloadPage")
             }.font(.title3).padding(.horizontal, 8)
         }
         .onAppear { address = page.url?.absoluteString ?? "" }
@@ -265,7 +264,7 @@ struct SaveMediaView: View {
     @Environment(\.dismiss) private var dismiss
     @State var draft: SaveDraft
     @State private var folder = ""
-    @State private var confirmed = false
+    @State private var confirmed = true
     @State private var message = ""
     @State private var createFolder = false
     @State private var folderName = ""
@@ -274,17 +273,18 @@ struct SaveMediaView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("URL") {
-                    TextField("動画・投稿のURL", text: $draft.address)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .focused($focusedField, equals: "url").submitLabel(.done)
-                        .onSubmit { focusedField = nil }
-                        .accessibilityIdentifier("mediaURL")
-                }
                 Section("保存先") {
                     TextField("ファイル名（自動）", text: $draft.name)
+                        .autocorrectionDisabled().textInputAutocapitalization(.never)
                         .focused($focusedField, equals: "name").submitLabel(.done)
                         .onSubmit { focusedField = nil }
+                    if let source = URL(string: draft.address) {
+                        HStack {
+                            Text("取得元")
+                            Spacer()
+                            Text(source.host ?? "").foregroundStyle(.secondary).lineLimit(1).accessibilityIdentifier("sourceHost")
+                        }
+                    }
                     Picker("フォルダ", selection: $folder) {
                         Text("ファイル").tag("")
                         ForEach(library.folders, id: \.self) { Text($0).tag($0) }
@@ -314,7 +314,7 @@ struct SaveMediaView: View {
                     if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("saveStatus") }
                 }
             }
-            .navigationTitle("保存").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("ダウンロード").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
