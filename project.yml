@@ -20,7 +20,7 @@ targets:
         basedOnDependencyAnalysis: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.jomonkusama.jomonbox
+        PRODUCT_BUNDLE_IDENTIFIER: com.jomonbox.app
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
         GENERATE_INFOPLIST_FILE: YES
@@ -41,7 +41,7 @@ targets:
       - target: JomonBox
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.jomonkusama.jomonbox.uitests
+        PRODUCT_BUNDLE_IDENTIFIER: com.jomonbox.app.uitests
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_VERSION: 5.0
 schemes:

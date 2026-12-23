@@ -62,7 +62,7 @@ static NSString *callPython(const char *moduleName, const char *functionName, NS
     static dispatch_queue_t queue;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        queue = dispatch_queue_create("com.jomonkusama.jomonbox.python", DISPATCH_QUEUE_SERIAL);
+        queue = dispatch_queue_create("com.jomonbox.app.python", DISPATCH_QUEUE_SERIAL);
     });
     __block NSString *answer;
     dispatch_sync(queue, ^{
