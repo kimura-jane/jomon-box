@@ -16,6 +16,7 @@ struct VerifyTransfer {
         for id in [5, 3, 4] { _ = queue.finish(id) }
         precondition(queue.active.isEmpty && queue.waiting.isEmpty)
         print("Verified concurrent limit, FIFO and out-of-order completion")
+        verifyPreferences()
         try await verifyParts()
         if let host = ProcessInfo.processInfo.environment["TEST_MEDIA_HOST"] {
             try await benchmark(host)
@@ -52,6 +53,31 @@ struct VerifyTransfer {
         progress.begin(.finishing)
         precondition(progress.snapshot().percent == nil)
         print("Verified real download byte counts and phase transitions")
+    }
+
+    static func verifyPreferences() {
+        let entries = [
+            FileSort.Entry(url: URL(fileURLWithPath: "/B.mp4"), date: Date(timeIntervalSince1970: 3), size: 20),
+            FileSort.Entry(url: URL(fileURLWithPath: "/A.mp4"), date: Date(timeIntervalSince1970: 1), size: 30),
+            FileSort.Entry(url: URL(fileURLWithPath: "/C.mp4"), date: Date(timeIntervalSince1970: 2), size: 10)
+        ]
+        let expected: [(FileSort, [String])] = [
+            (.nameAscending, ["A.mp4", "B.mp4", "C.mp4"]),
+            (.nameDescending, ["C.mp4", "B.mp4", "A.mp4"]),
+            (.newest, ["B.mp4", "C.mp4", "A.mp4"]),
+            (.oldest, ["A.mp4", "C.mp4", "B.mp4"]),
+            (.largest, ["A.mp4", "B.mp4", "C.mp4"]),
+            (.smallest, ["C.mp4", "B.mp4", "A.mp4"])
+        ]
+        for (option, names) in expected {
+            precondition(option.ordered(entries).map { $0.url.lastPathComponent } == names)
+        }
+        let request = URLRequest(url: URL(string: "https://example.org/media")!)
+        precondition(!MediaTransfer.applyingNetworkPolicy(request, wifiOnly: true).allowsCellularAccess)
+        precondition(MediaTransfer.applyingNetworkPolicy(request, wifiOnly: false).allowsCellularAccess)
+        precondition(!MediaTransfer.configuration(wifiOnly: true).allowsCellularAccess)
+        precondition(MediaTransfer.configuration(wifiOnly: false).allowsCellularAccess)
+        print("Verified all six file orders and Wi-Fi-only transfer configuration")
     }
 
     static func verifyParts() async throws {

@@ -60,11 +60,13 @@ enum MediaDownload {
         return request
     }
 
-    static func save(input: URL, folder: URL, preferredName: String = "", compact: Bool = false, progress: DownloadProgress = DownloadProgress()) async throws -> URL {
+    static func save(input: URL, folder: URL, preferredName: String = "", compact: Bool = false, wifiOnly: Bool = false, progress: DownloadProgress = DownloadProgress()) async throws -> URL {
         progress.begin(.preparing)
         let (request, title, audio, chunk, audioChunk) = try await request(for: input, compact: compact)
         let ((temp, response), audioFile) = try await MediaParts.receive(
-            request, audio: audio, chunk: chunk, audioChunk: audioChunk, progress: progress)
+            MediaTransfer.applyingNetworkPolicy(request, wifiOnly: wifiOnly),
+            audio: audio.map { MediaTransfer.applyingNetworkPolicy($0, wifiOnly: wifiOnly) },
+            chunk: chunk, audioChunk: audioChunk, progress: progress)
         defer { if let audioFile { try? FileManager.default.removeItem(at: audioFile.0) } }
         defer { try? FileManager.default.removeItem(at: temp) }
         guard let http = response as? HTTPURLResponse, [200, 206].contains(http.statusCode),

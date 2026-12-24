@@ -2,6 +2,7 @@ import SwiftUI
 import AVKit
 import UniformTypeIdentifiers
 import UIKit
+import Network
 
 struct DownloadRecord: Identifiable, Codable {
     var id = UUID()
@@ -20,6 +21,7 @@ struct DownloadRecord: Identifiable, Codable {
         let name: String
         let folder: String
         let compact: Bool
+        let wifiOnly: Bool
         let progress = DownloadProgress()
         var label: String { name.isEmpty ? (url.lastPathComponent.isEmpty ? url.host ?? "動画・音声" : url.lastPathComponent) : name }
     }
@@ -28,6 +30,12 @@ struct DownloadRecord: Identifiable, Codable {
     @Published private var queue = DownloadQueue<Job>()
     var active: [Job] { queue.active }
     var waiting: [Job] { queue.waiting }
+    @Published var wifiOnly = UserDefaults.standard.bool(forKey: "jomonBox.wifiOnly") {
+        didSet { UserDefaults.standard.set(wifiOnly, forKey: "jomonBox.wifiOnly") }
+    }
+    private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var wifiAvailable = false
+    private var tasks: [UUID: Task<Void, Never>] = [:]
     private var failures = 0
     var busy: Bool { localOperation || !active.isEmpty || !waiting.isEmpty }
     @Published private(set) var status = ""
@@ -37,11 +45,23 @@ struct DownloadRecord: Identifiable, Codable {
     private var root: URL { fm.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
     init() {
+        #if DEBUG
+        let forceUnavailable = ProcessInfo.processInfo.environment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] == "1"
+        #else
+        let forceUnavailable = false
+        #endif
+        wifiMonitor.pathUpdateHandler = { [weak self] path in
+            let available = !forceUnavailable && path.status == .satisfied && path.usesInterfaceType(.wifi)
+            Task { @MainActor [weak self] in self?.wifiAvailable = available }
+        }
+        wifiMonitor.start(queue: DispatchQueue(label: "jomonBox.wifiMonitor"))
         if let data = UserDefaults.standard.data(forKey: historyKey),
            let records = try? JSONDecoder().decode([DownloadRecord].self, from: data) {
             history = Array(records.prefix(100))
         }
     }
+
+    deinit { wifiMonitor.cancel() }
 
     private func children(_ folder: URL) -> [URL] {
         (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? []
@@ -66,9 +86,9 @@ struct DownloadRecord: Identifiable, Codable {
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
     }
 
-    func files(in folder: String) -> [URL] {
+    func files(in folder: String, sort: FileSort = .nameAscending) -> [URL] {
         let path = root.appendingPathComponent(folder, isDirectory: true).standardizedFileURL.path
-        return files.filter { $0.deletingLastPathComponent().standardizedFileURL.path == path }
+        return sort.sorted(files.filter { $0.deletingLastPathComponent().standardizedFileURL.path == path })
     }
 
     private func directory(_ name: String) throws -> URL {
@@ -122,29 +142,47 @@ struct DownloadRecord: Identifiable, Codable {
             return
         }
         if active.isEmpty { failures = 0 }
-        let job = Job(url: url, name: name, folder: folder, compact: compact)
+        let job = Job(url: url, name: name, folder: folder, compact: compact, wifiOnly: wifiOnly)
         if let next = queue.enqueue(job) { start(next) }
     }
 
     private func start(_ job: Job) {
-        Task { await run(job) }
+        tasks[job.id] = Task { await run(job) }
+    }
+
+    func cancelWiFiWait(_ job: Job) {
+        guard job.progress.snapshot().phase == .waitingForWiFi else { return }
+        tasks[job.id]?.cancel()
     }
 
     private func run(_ job: Job) async {
         let progress = job.progress
         defer {
+            tasks[job.id] = nil
             if let next = queue.finish(job.id) { start(next) }
             if active.isEmpty && failures > 0 && status == "保存完了" {
                 status = "\(failures)件の保存に失敗しました。保存履歴を確認してください。"
             }
         }
         do {
-            let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, progress: progress)
+            if job.wifiOnly && !wifiAvailable {
+                progress.begin(.waitingForWiFi)
+                while !wifiAvailable {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+            try Task.checkCancellation()
+            let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
             refresh()
             status = "保存完了"
             record(saved.lastPathComponent, "完了", timing: progress.summary())
+        } catch is CancellationError {
+            status = "ダウンロードを取り消しました"
+            record(job.label, "取消", timing: progress.summary())
         } catch {
-            if (error as? URLError)?.code == .timedOut {
+            if job.wifiOnly && !wifiAvailable {
+                status = "Wi-Fi接続が切れました。再度お試しください。"
+            } else if (error as? URLError)?.code == .timedOut {
                 status = "通信がタイムアウトしました。もう一度お試しください。"
             } else {
                 status = error.localizedDescription
@@ -179,7 +217,7 @@ struct DownloadRecord: Identifiable, Codable {
     }
 
     func remove(_ file: URL) {
-        guard !busy, files.contains(file) else { return }
+        guard !localOperation, files.contains(file) else { return }
         do { try fm.removeItem(at: file); UserDefaults.standard.removeObject(forKey: VideoOptions.positionKey(file)); refresh(); status = "削除しました" }
         catch { status = error.localizedDescription }
     }
@@ -188,6 +226,7 @@ struct DownloadRecord: Identifiable, Codable {
 struct FilesView: View {
     @ObservedObject var library: MediaLibrary
     let openBrowser: () -> Void
+    @AppStorage("jomonBox.fileSort") private var sort: FileSort = .nameAscending
     @State private var folder = ""
     @State private var showImporter = false
     @State private var showNewFolder = false
@@ -196,6 +235,7 @@ struct FilesView: View {
     @State private var actionFile: URL?
     @State private var deleting: URL?
     @State private var showDelete = false
+    @State private var showSort = false
 
     var body: some View {
         List {
@@ -220,9 +260,9 @@ struct FilesView: View {
                     }
                 }
             }
-            if !library.files(in: folder).isEmpty {
+            if !library.files(in: folder, sort: sort).isEmpty {
             Section(folder.isEmpty && !library.folders.isEmpty ? "ファイル" : "") {
-                ForEach(library.files(in: folder), id: \.self) { file in
+                ForEach(library.files(in: folder, sort: sort), id: \.self) { file in
                     HStack(spacing: 6) {
                         Button { presentedFile = .playback(file) } label: {
                             HStack(spacing: 12) {
@@ -258,7 +298,7 @@ struct FilesView: View {
                 }
             }
             }
-            if library.files(in: folder).isEmpty && (!folder.isEmpty || library.folders.isEmpty) {
+            if library.files(in: folder, sort: sort).isEmpty && (!folder.isEmpty || library.folders.isEmpty) {
                 VStack(spacing: 16) {
                     Image(systemName: "folder").font(.system(size: 42, weight: .regular)).foregroundStyle(.secondary)
                         .accessibilityHidden(true)
@@ -291,6 +331,16 @@ struct FilesView: View {
                 }
             }
             ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showSort = true } label: {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .frame(minWidth: 32, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("並び替え")
+                .accessibilityIdentifier("fileSort")
+                .accessibilityValue(sort.rawValue)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
                 Menu {
                     Button { folderName = ""; showNewFolder = true } label: { Label("新規フォルダ", systemImage: "folder.badge.plus") }
                         .disabled(!folder.isEmpty)
@@ -300,6 +350,34 @@ struct FilesView: View {
             }
         }
         .onAppear { library.refresh() }
+        .sheet(isPresented: $showSort) {
+            NavigationStack {
+                List(FileSort.allCases) { option in
+                    Button {
+                        sort = option
+                        showSort = false
+                    } label: {
+                        HStack {
+                            Text(option.rawValue).foregroundStyle(.primary)
+                            Spacer()
+                            if sort == option { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(sort == option ? .isSelected : [])
+                }
+                .navigationTitle("並び替え")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("閉じる") { showSort = false }
+                    }
+                }
+            }
+            .presentationDetents([.large])
+        }
         .confirmationDialog("ファイル操作", isPresented: Binding(
             get: { actionFile != nil },
             set: { if !$0 { actionFile = nil } }
@@ -313,7 +391,7 @@ struct FilesView: View {
             Button("削除", role: .destructive) {
                 deleting = selected
                 showDelete = true
-            }.disabled(library.busy)
+            }.disabled(library.localOperation)
             Button("キャンセル", role: .cancel) {}
         } message: { selected in
             Text(selected.lastPathComponent)
@@ -337,7 +415,7 @@ struct FilesView: View {
         .sheet(item: $presentedFile) { presentation in
             switch presentation {
             case .playback(let file):
-                PlaybackView(file: file, siblings: library.files(in: folder), library: library)
+                PlaybackView(file: file, siblings: library.files(in: folder, sort: sort), library: library)
             case .export(let file):
                 FileExportPicker(file: file)
             case .share(let file):
@@ -354,7 +432,7 @@ struct FilesView: View {
         ShareLink(item: file) { Label("共有・書き出し", systemImage: "square.and.arrow.up") }
         Button(role: .destructive) { deleting = file; showDelete = true } label: {
             Label("削除", systemImage: "trash")
-        }.disabled(library.busy)
+        }.disabled(library.localOperation)
     }
 
     private func audioButton(_ file: URL) -> some View {
@@ -424,10 +502,11 @@ struct LibraryStatus: View {
                                 Spacer()
                                 Text(value.phase.rawValue)
                                 if let percent = value.percent { Text("\(percent)%").monospacedDigit() }
+                                if value.phase == .waitingForWiFi { cancelWait(job) }
                             }.font(.footnote)
                         }
                     } else {
-                        detail(job.progress)
+                        detail(job)
                     }
                 }
             }
@@ -441,15 +520,23 @@ struct LibraryStatus: View {
         }
     }
 
-    private func detail(_ progress: DownloadProgress) -> some View {
+    private func cancelWait(_ job: MediaLibrary.Job) -> some View {
+        Button { library.cancelWiFiWait(job) } label: {
+            Image(systemName: "xmark.circle").frame(minWidth: 32, minHeight: 32)
+        }.buttonStyle(.plain).accessibilityLabel("待機を取り消す")
+    }
+
+    private func detail(_ job: MediaLibrary.Job) -> some View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-            let value = progress.snapshot()
+            let value = job.progress.snapshot()
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(value.phase.rawValue)
                         .accessibilityIdentifier("saveStatus")
                     Spacer()
-                    if let percent = value.percent {
+                    if value.phase == .waitingForWiFi {
+                        cancelWait(job)
+                    } else if let percent = value.percent {
                         Text("\(percent)%").monospacedDigit()
                     } else {
                         ProgressView().controlSize(.small)
