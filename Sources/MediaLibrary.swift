@@ -100,12 +100,12 @@ struct DownloadRecord: Identifiable, Codable {
         return url
     }
 
-    func createFolder(_ input: String) {
+    @discardableResult func createFolder(_ input: String) -> String? {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.hasPrefix("."), name.utf8.count <= 120,
               name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:").union(.controlCharacters)) == nil else {
             status = "フォルダ名に使用できない文字があります。"
-            return
+            return nil
         }
         do {
             let url = root.appendingPathComponent(name, isDirectory: true)
@@ -115,7 +115,8 @@ struct DownloadRecord: Identifiable, Codable {
             try fm.createDirectory(at: url, withIntermediateDirectories: false)
             refresh()
             status = "フォルダを作成しました"
-        } catch { status = error.localizedDescription }
+            return name
+        } catch { status = error.localizedDescription; return nil }
     }
 
     func report(_ message: String) { status = message }
@@ -216,6 +217,60 @@ struct DownloadRecord: Identifiable, Codable {
         } catch { status = error.localizedDescription }
     }
 
+    enum BatchAction {
+        case move(String), delete, audio
+        var verb: String {
+            switch self {
+            case .move: return "移動"
+            case .delete: return "削除"
+            case .audio: return "音声に変換"
+            }
+        }
+    }
+
+    func perform(_ action: BatchAction, files items: [URL]) async -> [URL: String] {
+        guard !localOperation else { return Dictionary(uniqueKeysWithValues: items.map { ($0, "処理中です") }) }
+        localOperation = true
+        defer { localOperation = false }
+        refresh()
+        let known = Set(files)
+        var errors: [URL: String] = [:]
+        for (index, file) in items.enumerated() {
+            status = "\(action.verb)中… \(index + 1)/\(items.count)"
+            do {
+                guard known.contains(file) else { throw MediaDownloadError(message: "ファイルが見つかりません。") }
+                let defaults = UserDefaults.standard
+                let key = VideoOptions.positionKey(file)
+                switch action {
+                case .delete:
+                    try fm.removeItem(at: file)
+                    defaults.removeObject(forKey: key)
+                case .move(let folder):
+                    let destination = try directory(folder)
+                    guard destination.standardizedFileURL.path != file.deletingLastPathComponent().standardizedFileURL.path else {
+                        throw MediaDownloadError(message: "現在のフォルダです。")
+                    }
+                    let name = file.deletingPathExtension().lastPathComponent
+                    let target = MediaFilename.available(name, in: destination, ext: file.pathExtension)
+                    try fm.moveItem(at: file, to: target)
+                    let nextKey = VideoOptions.positionKey(target)
+                    if key != nextKey {
+                        defaults.set(defaults.object(forKey: key), forKey: nextKey)
+                        defaults.removeObject(forKey: key)
+                    }
+                case .audio:
+                    guard file.isVideoFile else { throw AudioExport.Failure("動画を選択してください。") }
+                    _ = try await AudioExport.extract(from: file)
+                }
+            } catch { errors[file] = error.localizedDescription }
+            if index % 10 == 9 { await Task.yield() }
+        }
+        refresh()
+        status = "\(items.count - errors.count)件を\(action.verb)しました"
+        if !errors.isEmpty { status += "（失敗 \(errors.count)件）" }
+        return errors
+    }
+
     func remove(_ file: URL) {
         guard !localOperation, files.contains(file) else { return }
         do { try fm.removeItem(at: file); UserDefaults.standard.removeObject(forKey: VideoOptions.positionKey(file)); refresh(); status = "削除しました" }
@@ -237,8 +292,17 @@ struct FilesView: View {
     @State private var deleting: URL?
     @State private var showDelete = false
     @State private var showSort = false
+    @State private var selecting = false
 
     var body: some View {
+        if selecting {
+            BatchSelectionView(library: library, folder: folder, sort: sort, selecting: $selecting)
+        } else {
+            browser
+        }
+    }
+
+    private var browser: some View {
         List {
             if !library.status.isEmpty || library.busy {
                 Section { LibraryStatus(library: library) }
@@ -269,19 +333,7 @@ struct FilesView: View {
                             if file.isVideoFile { videoPresentation = .playback(file) }
                             else { presentedFile = .playback(file) }
                         } label: {
-                            HStack(spacing: 12) {
-                                MediaPreview(file: file)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
-                                    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                                            .font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
+                            MediaRow(file: file)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("mediaFile-" + file.lastPathComponent)
@@ -351,6 +403,11 @@ struct FilesView: View {
                     Button { showImporter = true } label: { Label("ファイルから取り込む", systemImage: "square.and.arrow.down") }
                 } label: { Image(systemName: "plus").accessibilityLabel("追加") }
                 .disabled(library.busy)
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button("選択") { selecting = true }
+                    .disabled(library.localOperation || library.files(in: folder).isEmpty)
+                    .accessibilityIdentifier("selectFiles")
             }
         }
         .onAppear { library.refresh() }
@@ -475,12 +532,14 @@ private struct FileShareSheet: UIViewControllerRepresentable {
 
 // The system picker exports a copy directly from disk, even for large videos.
 struct FileExportPicker: UIViewControllerRepresentable {
-    let file: URL
+    let files: [URL]
+    init(file: URL) { files = [file] }
+    init(files: [URL]) { self.files = files }
     @Environment(\.dismiss) private var dismiss
 
     func makeCoordinator() -> Coordinator { Coordinator(onFinish: { dismiss() }) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        let picker = UIDocumentPickerViewController(forExporting: files, asCopy: true)
         picker.delegate = context.coordinator
         return picker
     }

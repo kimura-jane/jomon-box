@@ -97,6 +97,39 @@ final class DiagnosticsTests: XCTestCase {
         let music = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "mediaFile-sample-", ".m4a")).firstMatch
         XCTAssertTrue(music.waitForExistence(timeout: 20))
         XCTAssertTrue(stored.exists)
+
+        let select = app.buttons["selectFiles"]
+        let pickVideo = app.buttons[stored.identifier.replacingOccurrences(of: "mediaFile-", with: "pick-")]
+        let pickAudio = app.buttons[music.identifier.replacingOccurrences(of: "mediaFile-", with: "pick-")]
+        select.tap()
+        XCTAssertTrue(pickVideo.waitForExistence(timeout: 5))
+        pickVideo.tap()
+        pickAudio.tap()
+        app.buttons["移動"].tap()
+        app.buttons["新規フォルダ"].firstMatch.tap()
+        let dialog = app.alerts.firstMatch
+        dialog.textFields.firstMatch.typeText("Batch")
+        dialog.buttons["作成して移動"].tap()
+        let folder = app.buttons["folder-Batch"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.tap()
+        XCTAssertTrue(stored.waitForExistence(timeout: 5))
+        XCTAssertTrue(music.exists)
+        select.tap()
+        app.buttons["すべて選択"].tap()
+        app.buttons["音声に変換"].tap()
+        dialog.buttons["変換"].tap()
+        XCTAssertTrue(select.waitForExistence(timeout: 20))
+        XCTAssertTrue(stored.exists)
+        select.tap()
+        app.buttons["すべて選択"].tap()
+        app.buttons["削除"].tap()
+        XCTAssertTrue(dialog.staticTexts["3件のファイルを削除しますか？"].exists)
+        dialog.buttons["キャンセル"].tap()
+        XCTAssertTrue(pickVideo.exists)
+        app.buttons["削除"].tap()
+        dialog.buttons["削除"].tap()
+        XCTAssertTrue(app.staticTexts["ファイルがありません"].waitForExistence(timeout: 10))
     }
 
     func testBrowserPrefillsCurrentPageAndFolder() throws {
