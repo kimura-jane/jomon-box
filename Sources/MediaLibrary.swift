@@ -14,9 +14,22 @@ struct DownloadRecord: Identifiable, Codable {
 @MainActor final class MediaLibrary: ObservableObject {
     @Published private(set) var files: [URL] = []
     @Published private(set) var folders: [String] = []
-    @Published private(set) var busy = false
+    struct Job: Identifiable {
+        let id = UUID()
+        let url: URL
+        let name: String
+        let folder: String
+        let compact: Bool
+        let progress = DownloadProgress()
+        var label: String { name.isEmpty ? (url.lastPathComponent.isEmpty ? url.host ?? "動画・音声" : url.lastPathComponent) : name }
+    }
+
+    @Published private(set) var localOperation = false
+    @Published private(set) var active: [Job] = []
+    @Published private(set) var waiting: [Job] = []
+    private var failures = 0
+    var busy: Bool { localOperation || !active.isEmpty || !waiting.isEmpty }
     @Published private(set) var status = ""
-    @Published private(set) var downloadProgress: DownloadProgress?
     @Published private(set) var history: [DownloadRecord] = []
     private let historyKey = "jomonBox.downloadHistory.v1"
     private let fm = FileManager.default
@@ -101,19 +114,36 @@ struct DownloadRecord: Identifiable, Codable {
         persistHistory()
     }
 
-    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool) async {
-        guard !busy, confirmed else { return }
+    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool) {
+        guard !localOperation, confirmed else { return }
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
             status = "HTTPSのURLを入力してください。"
             return
         }
-        busy = true
-        status = "保存中…"
-        let progress = DownloadProgress()
-        downloadProgress = progress
-        defer { downloadProgress = nil; busy = false }
+        if active.isEmpty { failures = 0 }
+        waiting.append(Job(url: url, name: name, folder: folder, compact: compact))
+        startNext()
+    }
+
+    private func startNext() {
+        while active.count < 3, !waiting.isEmpty {
+            let job = waiting.removeFirst()
+            active.append(job)
+            Task { await run(job) }
+        }
+    }
+
+    private func run(_ job: Job) async {
+        let progress = job.progress
+        defer {
+            active.removeAll { $0.id == job.id }
+            startNext()
+            if active.isEmpty && failures > 0 && status == "保存完了" {
+                status = "\(failures)件の保存に失敗しました。保存履歴を確認してください。"
+            }
+        }
         do {
-            let saved = try await MediaDownload.save(input: url, folder: directory(folder), preferredName: name, compact: compact, progress: progress)
+            let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, progress: progress)
             refresh()
             status = "保存完了"
             record(saved.lastPathComponent, "完了", timing: progress.summary())
@@ -123,15 +153,16 @@ struct DownloadRecord: Identifiable, Codable {
             } else {
                 status = error.localizedDescription
             }
-            record(name.isEmpty ? "動画・音声" : name, "失敗", timing: progress.summary())
+            failures += 1
+            record(job.name.isEmpty ? "動画・音声" : job.name, "失敗", timing: progress.summary())
         }
     }
 
     func importMedia(_ url: URL, folder: String) async {
         guard !busy else { return }
-        busy = true
+        localOperation = true
         status = "取り込み中…"
-        defer { busy = false }
+        defer { localOperation = false }
         do {
             _ = try await MediaDownload.importFile(url, folder: directory(folder))
             refresh()
@@ -141,8 +172,8 @@ struct DownloadRecord: Identifiable, Codable {
 
     func extractAudio(_ file: URL) async {
         guard !busy, files.contains(file), file.isVideoFile else { return }
-        busy = true
-        defer { busy = false }
+        localOperation = true
+        defer { localOperation = false }
         status = "音声に変換中…"
         do {
             let audio = try await AudioExport.extract(from: file)
@@ -383,37 +414,26 @@ struct FileExportPicker: UIViewControllerRepresentable {
 struct LibraryStatus: View {
     @ObservedObject var library: MediaLibrary
     var body: some View {
-        if let progress = library.downloadProgress {
-            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
-                let value = progress.snapshot()
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(value.phase.rawValue)
-                            .accessibilityIdentifier("saveStatus")
-                        Spacer()
-                        if let percent = value.percent {
-                            Text("\(percent)%").monospacedDigit()
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                    }
-                    if let fraction = value.fraction {
-                        ProgressView(value: fraction).accessibilityLabel("ダウンロード進捗")
-                    }
-                    HStack {
-                        if value.phase.isTransfer {
-                            Text(bytes(value.received) + (value.expected > 0 ? " / " + bytes(value.expected) : " 受信済み"))
-                        }
-                        Spacer()
-                        if value.phase.isTransfer && value.elapsed > 0 {
-                            Text(String(format: "%.2f MB/s", value.bytesPerSecond / 1_000_000))
-                        }
-                        Text(String(format: "%d:%02d 経過", value.elapsed / 60, value.elapsed % 60))
-                    }
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        if !library.active.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                if !library.waiting.isEmpty {
+                    Text("待機中 \(library.waiting.count)件").font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.footnote)
-                .padding(.vertical, 4)
+                ForEach(library.active) { job in
+                    if library.active.count > 1 {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                            let value = job.progress.snapshot()
+                            HStack {
+                                Text(job.label).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Text(value.phase.rawValue)
+                                if let percent = value.percent { Text("\(percent)%").monospacedDigit() }
+                            }.font(.footnote)
+                        }
+                    } else {
+                        detail(job.progress)
+                    }
+                }
             }
         } else {
             HStack {
@@ -422,6 +442,40 @@ struct LibraryStatus: View {
                     .accessibilityIdentifier("saveStatus")
                 Spacer()
             }
+        }
+    }
+
+    private func detail(_ progress: DownloadProgress) -> some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let value = progress.snapshot()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(value.phase.rawValue)
+                        .accessibilityIdentifier("saveStatus")
+                    Spacer()
+                    if let percent = value.percent {
+                        Text("\(percent)%").monospacedDigit()
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if let fraction = value.fraction {
+                    ProgressView(value: fraction).accessibilityLabel("ダウンロード進捗")
+                }
+                HStack {
+                    if value.phase.isTransfer {
+                        Text(bytes(value.received) + (value.expected > 0 ? " / " + bytes(value.expected) : " 受信済み"))
+                    }
+                    Spacer()
+                    if value.phase.isTransfer && value.elapsed > 0 {
+                        Text(String(format: "%.2f MB/s", value.bytesPerSecond / 1_000_000))
+                    }
+                    Text(String(format: "%d:%02d 経過", value.elapsed / 60, value.elapsed % 60))
+                }
+                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            .font(.footnote)
+            .padding(.vertical, 4)
         }
     }
 

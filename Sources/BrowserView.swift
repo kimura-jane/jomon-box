@@ -13,6 +13,25 @@ import WebKit
     @Published var offeredURL: URL?
     private var observations: [NSKeyValueObservation] = []
 
+    var changed: (() -> Void)?
+    var saved = BrowserLocation()
+    private var pendingOffset: CGFloat?
+    private var scrollSave: Task<Void, Never>?
+
+    func resume() {
+        guard webView.url == nil, !webView.isLoading, let url = saved.url else { return }
+        pendingOffset = saved.y
+        webView.load(URLRequest(url: url))
+    }
+
+    func capture() {
+        guard !webView.isLoading, let url = webView.url, MediaDownload.isHTTPS(url),
+              !MediaDownload.extensions.contains(url.pathExtension.lowercased()),
+              url.absoluteString.utf8.count <= 8192 else { return }
+        let next = BrowserLocation(url: url, y: pendingOffset ?? max(0, webView.scrollView.contentOffset.y))
+        if saved != next { saved = next; changed?() }
+    }
+
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -22,6 +41,16 @@ import WebKit
         webView.navigationDelegate = self
         webView.uiDelegate = self
         observations = [
+            webView.scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.scrollSave?.cancel()
+                    self.scrollSave = Task { @MainActor [weak self] in
+                        do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return }
+                        self?.capture()
+                    }
+                }
+            },
             webView.observe(\.url, options: [.new]) { [weak self] _, _ in
                 Task { @MainActor in self?.sync() }
             },
@@ -46,6 +75,7 @@ import WebKit
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
         loading = webView.isLoading
+        if !loading && webView.url != saved.url { capture() }
     }
 
     func open(_ input: String) {
@@ -70,6 +100,7 @@ import WebKit
             offeredURL = destination
             return
         }
+        pendingOffset = nil
         webView.load(URLRequest(url: destination))
     }
 
@@ -106,7 +137,29 @@ import WebKit
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { error = ""; sync() }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { sync() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        sync()
+        guard let y = pendingOffset, y > 0, saved.url == webView.url else {
+            pendingOffset = nil
+            capture()
+            return
+        }
+        let target = webView.url
+        Task { @MainActor [weak self] in
+            for _ in 0..<12 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self, self.pendingOffset == y else { return }
+                let scroll = self.webView.scrollView
+                guard self.webView.url == target, !scroll.isTracking, !scroll.isDragging,
+                      !scroll.isDecelerating else { break }
+                let limit = max(0, scroll.contentSize.height - scroll.bounds.height)
+                if limit > 0 { scroll.setContentOffset(CGPoint(x: 0, y: min(limit, y)), animated: false) }
+                if limit >= y { break }
+            }
+            self?.pendingOffset = nil
+            self?.capture()
+        }
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
     private func failed(_ error: Error) {
@@ -121,31 +174,91 @@ struct EmbeddedBrowser: UIViewRepresentable {
     func updateUIView(_ webView: WKWebView, context: Context) {}
 }
 
+struct BrowserLocation: Codable, Equatable {
+    var url: URL?
+    var y: CGFloat = 0
+}
+
+@MainActor final class BrowserSession: ObservableObject {
+    private struct State: Codable {
+        let tabs: [BrowserLocation]
+        let selected: Int
+    }
+    private let key = "jomonBox.openTabs.v1"
+    @Published private(set) var pages: [BrowserPage] = []
+    @Published private(set) var selection = 0
+    var current: BrowserPage { pages[selection] }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let state = try? JSONDecoder().decode(State.self, from: data),
+           (1...8).contains(state.tabs.count), state.tabs.indices.contains(state.selected) {
+            for location in state.tabs {
+                let page = BrowserPage()
+                if let url = location.url, MediaDownload.isHTTPS(url) {
+                    page.saved = location
+                }
+                pages.append(page)
+            }
+            selection = state.selected
+        }
+        if pages.isEmpty { pages.append(BrowserPage()) }
+        for page in pages { observe(page) }
+    }
+
+    private func observe(_ page: BrowserPage) {
+        page.changed = { [weak self] in self?.persist() }
+    }
+
+    private func persist() {
+        let state = State(tabs: pages.map { $0.saved }, selected: selection)
+        if let data = try? JSONEncoder().encode(state) { UserDefaults.standard.set(data, forKey: key) }
+    }
+
+    func select(_ index: Int) {
+        guard pages.indices.contains(index) else { return }
+        current.capture()
+        selection = index
+        persist()
+    }
+
+    func add() {
+        guard pages.count < 8 else { return }
+        let page = BrowserPage()
+        observe(page)
+        pages.append(page)
+        select(pages.count - 1)
+    }
+
+    func close() {
+        current.changed = nil
+        current.webView.stopLoading()
+        let old = selection
+        if pages.count == 1 {
+            let page = BrowserPage()
+            observe(page)
+            pages = [page]
+        } else {
+            selection = min(old, pages.count - 2)
+            pages.remove(at: old)
+        }
+        persist()
+    }
+}
+
 struct BrowserView: View {
     @ObservedObject var library: MediaLibrary
-    @State private var pages: [BrowserPage] = [BrowserPage()]
-    @State private var selection = 0
+    @StateObject private var session = BrowserSession()
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        ActiveBrowser(page: pages[selection], library: library, tabCount: pages.count,
-                      selectTab: { selection = $0 },
-                      pages: pages,
-                      newTab: {
-                          guard pages.count < 8 else { return }
-                          pages.append(BrowserPage()); selection = pages.count - 1
-                      },
-                      closeTab: {
-                          pages[selection].webView.stopLoading()
-                          if pages.count == 1 { pages = [BrowserPage()]; selection = 0 }
-                          else {
-                              let old = selection
-                              selection = 0
-                              pages.remove(at: old)
-                              selection = min(old, pages.count - 1)
-                          }
-                      })
-            .id(pages[selection].id)
+        ActiveBrowser(page: session.current, library: library, tabCount: session.pages.count,
+                      selectTab: session.select, pages: session.pages,
+                      newTab: session.add, closeTab: session.close)
+            .id(session.current.id)
             .navigationBarHidden(true)
+            .onDisappear { session.current.capture() }
+            .onChange(of: phase) { if $0 != .active { session.current.capture() } }
     }
 }
 
@@ -153,7 +266,7 @@ struct BrowserTabButton: View {
     @ObservedObject var page: BrowserPage
     let action: () -> Void
     var body: some View {
-        Button(page.title.isEmpty ? (page.url?.host ?? "新規タブ") : page.title, action: action)
+        Button(page.title.isEmpty ? (page.url?.host ?? page.saved.url?.host ?? "新規タブ") : page.title, action: action)
     }
 }
 
@@ -178,7 +291,7 @@ struct ActiveBrowser: View {
     @FocusState private var addressFocused: Bool
 
     private var savePageURL: URL? {
-        guard !library.busy, !page.loading, let url = page.url,
+        guard !library.localOperation, !page.loading, let url = page.url,
               MediaDownload.isHTTPS(url) else { return nil }
         return url
     }
@@ -257,10 +370,10 @@ struct ActiveBrowser: View {
                 .accessibilityIdentifier("downloadPage")
             }.font(.title3).padding(.horizontal, 8)
         }
-        .onAppear { address = page.url?.absoluteString ?? "" }
+        .onAppear { page.resume(); address = page.url?.absoluteString ?? page.saved.url?.absoluteString ?? "" }
         .onChange(of: page.url) { url in if !addressFocused { address = url?.absoluteString ?? "" } }
         .onChange(of: page.offeredURL) { url in
-            if let url, !library.busy, draft == nil { draft = SaveDraft(address: url.absoluteString) }
+            if let url, !library.localOperation, draft == nil { draft = SaveDraft(address: url.absoluteString) }
             page.offeredURL = nil
         }
         .sheet(item: $draft) { value in SaveMediaView(library: library, draft: value) }
@@ -342,9 +455,9 @@ struct SaveMediaView: View {
                         }
                         let value = draft, destination = folder, allowed = confirmed, compact = compactVideo
                         dismiss()
-                        Task { await library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed, compact: compact) }
+                        library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed, compact: compact)
                     }
-                    .disabled(library.busy || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(library.localOperation || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("saveMedia")
                 }
             }

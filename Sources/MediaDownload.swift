@@ -128,7 +128,11 @@ enum MediaDownload {
         }
     }
 
+    private static let placementLock = NSLock()
+
     private static func place(_ file: URL, title: String, folder: URL, preferredName: String = "", useTitle: Bool = false) throws -> URL {
+        placementLock.lock()
+        defer { placementLock.unlock() }
         let explicit = !preferredName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         var requested = explicit ? preferredName : title
         if explicit, extensions.contains((requested as NSString).pathExtension.lowercased()) {
