@@ -195,17 +195,17 @@ final class DiagnosticsTests: XCTestCase {
         let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "容量（大きい順）"), object: sort)
         XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 10), .completed)
         app.tabBars.buttons["設定"].tap()
-        let wifi = app.switches["wifiOnlyDownloads"]
+        let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
-        if wifi.value as? String == "1" { wifi.tap() }
+        if wifi.value as? String == "オン" { wifi.tap() }
         wifi.tap()
-        XCTAssertEqual(wifi.value as? String, "1")
+        XCTAssertEqual(wifi.value as? String, "オン")
         app.terminate()
         app.launch()
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
-        XCTAssertEqual(wifi.value as? String, "1")
+        XCTAssertEqual(wifi.value as? String, "オン")
         wifi.tap()
-        XCTAssertEqual(wifi.value as? String, "0")
+        XCTAssertEqual(wifi.value as? String, "オフ")
         app.tabBars.buttons["ファイル"].tap()
         XCTAssertTrue(sort.waitForExistence(timeout: 10))
         XCTAssertEqual(sort.value as? String, "容量（大きい順）")
@@ -218,9 +218,9 @@ final class DiagnosticsTests: XCTestCase {
         app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"
         app.launch()
         app.tabBars.buttons["設定"].tap()
-        let wifi = app.switches["wifiOnlyDownloads"]
+        let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
-        if wifi.value as? String == "1" { wifi.tap() }
+        if wifi.value as? String == "オン" { wifi.tap() }
         openSample(app)
         let filename = app.textFields["ファイル名（自動）"]
         filename.tap()
@@ -233,7 +233,7 @@ final class DiagnosticsTests: XCTestCase {
 
         app.tabBars.buttons["設定"].tap()
         wifi.tap()
-        XCTAssertEqual(wifi.value as? String, "1")
+        XCTAssertEqual(wifi.value as? String, "オン")
         openSample(app)
         app.buttons["saveMedia"].tap()
         let waiting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Wi-Fi接続待ち"), object: status)
@@ -260,7 +260,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [cancelled], timeout: 10), .completed)
         app.tabBars.buttons["設定"].tap()
         wifi.tap()
-        XCTAssertEqual(wifi.value as? String, "0")
+        XCTAssertEqual(wifi.value as? String, "オフ")
     }
 
     func testEmbeddedRuntime() throws {

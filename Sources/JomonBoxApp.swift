@@ -38,8 +38,21 @@ struct SettingsView: View {
                 }
             }
             Section {
-                Toggle("Wi-Fi接続時のみダウンロード", isOn: $library.wifiOnly)
-                    .accessibilityIdentifier("wifiOnlyDownloads")
+                Button { library.wifiOnly.toggle() } label: {
+                    HStack {
+                        Text("Wi-Fi接続時のみダウンロード").foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: library.wifiOnly ? "checkmark.square.fill" : "square")
+                            .font(.title3)
+                            .foregroundStyle(library.wifiOnly ? Color.accentColor : Color.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("wifiOnlyDownloads")
+                .accessibilityValue(library.wifiOnly ? "オン" : "オフ")
             } header: {
                 Text("ダウンロード")
             } footer: {
