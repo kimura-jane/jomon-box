@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import MediaPlayer
 
 struct PlaybackView: View {
     @Environment(\.dismiss) private var dismiss
@@ -234,6 +235,7 @@ struct PlaybackView: View {
     }
 
     private func start(_ item: AVPlayerItem, url: URL, play: Bool, limit: Double) {
+        PlaybackMetadata.apply(to: item, url: url)
         player.replaceCurrentItem(with: item)
         player.allowsExternalPlayback = !url.isVideoFile || options.external
         player.defaultRate = url.isVideoFile ? Float(options.rate) : 1
@@ -269,6 +271,7 @@ struct NativeMediaPlayer: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
+        controller.updatesNowPlayingInfoCenter = true
         controller.player = player
         controller.showsPlaybackControls = true
         configure(controller)
@@ -283,5 +286,39 @@ struct NativeMediaPlayer: UIViewControllerRepresentable {
     private func configure(_ controller: AVPlayerViewController) {
         controller.allowsPictureInPicturePlayback = pictureInPicture
         controller.canStartPictureInPictureAutomaticallyFromInline = pictureInPicture
+    }
+}
+
+@MainActor
+private enum PlaybackMetadata {
+    private static let icon: UIImage? = {
+        let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
+        let primary = icons?["CFBundlePrimaryIcon"] as? [String: Any]
+        let files = primary?["CFBundleIconFiles"] as? [String]
+        if let name = files?.last, let image = UIImage(named: name) { return image }
+        return UIImage(systemName: "play.square.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 120))?
+            .withTintColor(.systemBlue, renderingMode: .alwaysOriginal)
+    }()
+
+    static func apply(to item: AVPlayerItem, url: URL) {
+        let name = MediaFilename.playbackTitle(url)
+        let title = AVMutableMetadataItem()
+        title.identifier = .commonIdentifierTitle
+        title.value = name as NSString
+        title.extendedLanguageTag = "und"
+        var metadata: [AVMetadataItem] = [title]
+        var info: [String: Any] = [MPMediaItemPropertyTitle: name]
+        if let image = icon, let data = image.pngData() {
+            let artwork = AVMutableMetadataItem()
+            artwork.identifier = .commonIdentifierArtwork
+            artwork.value = data as NSData
+            artwork.dataType = kCMMetadataBaseDataType_PNG as String
+            artwork.extendedLanguageTag = "und"
+            metadata.append(artwork)
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        }
+        // Leave timing and remote commands under AVKit's control.
+        item.externalMetadata = metadata
+        item.nowPlayingInfo = info
     }
 }

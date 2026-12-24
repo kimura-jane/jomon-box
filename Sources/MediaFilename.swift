@@ -1,6 +1,11 @@
 import Foundation
 
 enum MediaFilename {
+    static func playbackTitle(_ file: URL) -> String {
+        let title = file.deletingPathExtension().lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? "JOMON BOX" : title
+    }
+
     static func clean(_ requested: String) -> String {
         let clean = requested.components(separatedBy: CharacterSet(charactersIn: "/\\:").union(.controlCharacters))
             .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
