@@ -18,6 +18,10 @@ enum MediaMux {
     // Older files may have an empty tail in the movie timeline. Never rewrite the file.
     static func correctedPlayback(_ asset: AVAsset) async throws -> AVComposition? {
         let duration = try await asset.load(.duration)
+        return try await correctedPlayback(asset, movieDuration: duration)
+    }
+
+    static func correctedPlayback(_ asset: AVAsset, movieDuration duration: CMTime) async throws -> AVComposition? {
         guard duration.isNumeric else { return nil }
         let tracks = try await asset.load(.tracks)
         guard tracks.contains(where: { $0.mediaType == .video }) else { return nil }

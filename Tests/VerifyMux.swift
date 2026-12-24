@@ -38,15 +38,11 @@ import AVFoundation
         precondition(movieLength.seconds > 0.8 && movieLength.seconds < 1.2)
         let normal = try await MediaMux.correctedPlayback(result)
         precondition(normal == nil)
-        let padded = AVMutableComposition()
-        try await padded.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result, at: .zero)
-        for track in padded.tracks {
-            let tail = CMTimeRange(start: track.timeRange.end, duration: movieLength)
-            track.segments = track.segments + [AVCompositionTrackSegment(timeRange: tail)]
-        }
-        let doubled = try await padded.load(.duration)
+        // AVMutableComposition may discard trailing empty edits. Supply the
+        // inflated container duration separately, keeping the real MP4 tracks.
+        let doubled = CMTimeAdd(movieLength, movieLength)
         precondition(abs(doubled.seconds - 2 * movieLength.seconds) < 0.05)
-        let fixed = try await MediaMux.correctedPlayback(padded)
+        let fixed = try await MediaMux.correctedPlayback(result, movieDuration: doubled)
         let corrected = try await fixed!.load(.duration)
         precondition(abs(corrected.seconds - movieLength.seconds) < 0.05)
         for kind in [AVMediaType.audio, .video] {
