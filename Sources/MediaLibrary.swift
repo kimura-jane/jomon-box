@@ -231,6 +231,7 @@ struct FilesView: View {
     @State private var showImporter = false
     @State private var showNewFolder = false
     @State private var folderName = ""
+    @State private var videoPresentation: FilePresentation?
     @State private var presentedFile: FilePresentation?
     @State private var actionFile: URL?
     @State private var deleting: URL?
@@ -264,7 +265,10 @@ struct FilesView: View {
             Section(folder.isEmpty && !library.folders.isEmpty ? "ファイル" : "") {
                 ForEach(library.files(in: folder, sort: sort), id: \.self) { file in
                     HStack(spacing: 6) {
-                        Button { presentedFile = .playback(file) } label: {
+                        Button {
+                            if file.isVideoFile { videoPresentation = .playback(file) }
+                            else { presentedFile = .playback(file) }
+                        } label: {
                             HStack(spacing: 12) {
                                 MediaPreview(file: file)
                                 VStack(alignment: .leading, spacing: 4) {
@@ -410,6 +414,11 @@ struct FilesView: View {
             case .success(let urls):
                 if let url = urls.first { let destination = folder; Task { await library.importMedia(url, folder: destination) } }
             case .failure(let error): library.report(error.localizedDescription)
+            }
+        }
+        .fullScreenCover(item: $videoPresentation) { presentation in
+            if case .playback(let file) = presentation {
+                PlaybackView(file: file, siblings: library.files(in: folder, sort: sort), library: library)
             }
         }
         .sheet(item: $presentedFile) { presentation in

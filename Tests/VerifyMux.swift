@@ -34,11 +34,25 @@ import AVFoundation
         precondition(exporter.status == .completed)
         try await MediaMux.combine(video: source, audio: audio, output: target)
         let result = AVURLAsset(url: target)
+        let movieLength = try await result.load(.duration)
+        precondition(movieLength.seconds > 0.8 && movieLength.seconds < 1.2)
+        let normal = try await MediaMux.correctedPlayback(result)
+        precondition(normal == nil)
+        let padded = AVMutableComposition()
+        try padded.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result, at: .zero)
+        padded.insertEmptyTimeRange(CMTimeRange(start: movieLength, duration: movieLength))
+        let doubled = try await padded.load(.duration)
+        precondition(abs(doubled.seconds - 2 * movieLength.seconds) < 0.05)
+        let fixed = try await MediaMux.correctedPlayback(padded)
+        let corrected = try await fixed!.load(.duration)
+        precondition(abs(corrected.seconds - movieLength.seconds) < 0.05)
         for kind in [AVMediaType.audio, .video] {
             let tracks = try await result.loadTracks(withMediaType: kind)
             precondition(tracks.count == 1)
             let duration = try await tracks[0].load(.timeRange).duration.seconds
             precondition(duration > 0.8 && duration < 1.2)
+            let start = try await tracks[0].load(.timeRange).start.seconds
+            precondition(abs(start) < 0.1)
         }
         print("MP4 video and external audio verified")
     }

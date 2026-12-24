@@ -70,6 +70,14 @@ final class DiagnosticsTests: XCTestCase {
         stored.tap()
         let options = app.buttons["playerSettings"]
         XCTAssertTrue(options.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let tools = app.buttons["landscapeTools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 10))
+        XCTAssertFalse(options.exists)
+        tools.tap()
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(options.waitForExistence(timeout: 10))
         options.tap()
         XCTAssertTrue(app.staticTexts["再生速度"].waitForExistence(timeout: 10))
         app.buttons["1.5×"].firstMatch.tap()

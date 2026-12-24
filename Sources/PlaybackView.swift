@@ -10,6 +10,11 @@ struct PlaybackView: View {
     private var videos: [URL] { playlist.filter { library.files.contains($0) } }
     @State private var file: URL
     @State private var player = AVPlayer()
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @State private var showTools = false
+    @State private var preparation: Task<Void, Never>?
+    private var landscape: Bool { file.isVideoFile && verticalSize == .compact }
+    private var expanded: Bool { landscape && !showTools && !failed }
     @State private var settings = false
     @State private var speed = false
     @State private var repeatOne = false
@@ -39,10 +44,35 @@ struct PlaybackView: View {
                         .rotationEffect(.degrees(Double(angle)))
                         .position(x: geo.size.width / 2, y: geo.size.height / 2)
                 }
-                Text(file.lastPathComponent).font(.subheadline).lineLimit(2).padding(.horizontal)
+                if !expanded {
+                    Text(file.lastPathComponent).font(.subheadline).lineLimit(2).padding(.horizontal)
+                }
                 if failed { Text("再生できませんでした。").foregroundStyle(.secondary) }
-                if file.isVideoFile { controls }
+                if file.isVideoFile && !expanded { controls }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: expanded ? .all : [])
+            .overlay(alignment: .leading) {
+                if landscape {
+                    VStack(spacing: 8) {
+                        if expanded {
+                            Button { dismiss() } label: {
+                                Image(systemName: "xmark").frame(width: 44, height: 44)
+                            }.accessibilityLabel("閉じる")
+                        }
+                        Button { showTools.toggle() } label: {
+                            Image(systemName: expanded ? "ellipsis" : "arrow.up.left.and.arrow.down.right")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(expanded ? "操作を表示" : "全画面に戻る")
+                        .accessibilityIdentifier("landscapeTools")
+                    }
+                    .foregroundStyle(.white).background(.black.opacity(0.45), in: Capsule())
+                    .padding(.leading, 4)
+                }
+            }
+            .toolbar(expanded ? .hidden : .visible, for: .navigationBar)
+            .onChange(of: verticalSize) { _ in showTools = false }
             .navigationTitle(file.isVideoFile ? "動画" : "音声")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -112,6 +142,7 @@ struct PlaybackView: View {
                 Text(selected.lastPathComponent)
             }
         }
+        .statusBarHidden(expanded)
         .onAppear {
             // Playback audio is required by the system for background video and PiP.
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
@@ -119,6 +150,7 @@ struct PlaybackView: View {
             if player.currentItem == nil { open(file, play: !file.isVideoFile || options.autoplay) }
         }
         .onDisappear {
+            preparation?.cancel()
             remember()
             player.pause()
             player.replaceCurrentItem(with: nil)
@@ -188,13 +220,26 @@ struct PlaybackView: View {
         file = url
         ended = false
         failed = false
-        let item = AVPlayerItem(url: url)
+        preparation?.cancel()
+        player.replaceCurrentItem(with: nil)
+        preparation = Task { @MainActor in
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            var playback: AVAsset = asset
+            if url.isVideoFile, let corrected = try? await MediaMux.correctedPlayback(asset) {
+                playback = corrected
+            }
+            guard !Task.isCancelled, url == file else { return }
+            start(AVPlayerItem(asset: playback), url: url, play: play, limit: playback === asset ? .infinity : playback.duration.seconds)
+        }
+    }
+
+    private func start(_ item: AVPlayerItem, url: URL, play: Bool, limit: Double) {
         player.replaceCurrentItem(with: item)
         player.allowsExternalPlayback = !url.isVideoFile || options.external
         player.defaultRate = url.isVideoFile ? Float(options.rate) : 1
         if options.resume && url.isVideoFile {
             let time = UserDefaults.standard.double(forKey: VideoOptions.positionKey(url))
-            if time > 0 { player.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
+            if time > 0 && time < limit { player.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
         }
         if play { player.play() }
     }
