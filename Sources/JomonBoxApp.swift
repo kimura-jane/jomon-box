@@ -20,7 +20,7 @@ struct ContentView: View {
                 .tabItem { Label("ファイル", systemImage: "folder") }.tag(0)
             NavigationStack { BrowserView(library: library) }
                 .tabItem { Label("ブラウザ", systemImage: "safari") }.tag(1)
-            NavigationStack { SettingsView() }
+            NavigationStack { SettingsView(library: library) }
                 .tabItem { Label("設定", systemImage: "gearshape") }.tag(2)
         }
         .tint(.accentColor)
@@ -29,12 +29,34 @@ struct ContentView: View {
 }
 
 struct SettingsView: View {
+    @ObservedObject var library: MediaLibrary
     var body: some View {
         List {
             Section {
                 NavigationLink { VideoSettings() } label: {
                     Label("動画設定", systemImage: "play.rectangle")
                 }
+            }
+            Section {
+                Button { library.wifiOnly.toggle() } label: {
+                    HStack {
+                        Text("Wi-Fi接続時のみダウンロード").foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: library.wifiOnly ? "checkmark.square.fill" : "square")
+                            .font(.title3)
+                            .foregroundStyle(library.wifiOnly ? Color.accentColor : Color.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("wifiOnlyDownloads")
+                .accessibilityValue(library.wifiOnly ? "オン" : "オフ")
+            } header: {
+                Text("ダウンロード")
+            } footer: {
+                Text("新しく追加するダウンロードに適用します。Wi-Fiに接続するまで待機し、ファイル転送にはモバイルデータ通信を使用しません。")
             }
             Section("情報") {
                 Link("プライバシーポリシー", destination: URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html")!)

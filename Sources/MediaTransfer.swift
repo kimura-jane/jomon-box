@@ -29,6 +29,7 @@ struct DownloadQueue<Item: Identifiable> {
 // on the main actor. Use a lock to avoid racing or queuing UI updates per packet.
 final class DownloadProgress: @unchecked Sendable {
     enum Phase: String {
+        case waitingForWiFi = "Wi-Fi接続待ち"
         case preparing = "動画情報を取得中"
         case media = "ダウンロード中"
         case video = "映像をダウンロード中"
@@ -99,7 +100,7 @@ final class DownloadProgress: @unchecked Sendable {
             let connection = requests > 0 ? "・接続再利用 \(reused)/\(requests)" : ""
             return [String(format: "受信 %.1f秒・%.1f MB・%.2f MB/s", seconds, mb, mb / max(seconds, 0.001)) + connection]
         }
-        let label = state.phase == .preparing ? "準備" : (state.phase == .merging ? "結合" : "確認・保存")
+        let label = state.phase == .waitingForWiFi ? "Wi-Fi待機" : (state.phase == .preparing ? "準備" : (state.phase == .merging ? "結合" : "確認・保存"))
         return [String(format: "%@ %.1f秒", label, seconds)]
     }
 
@@ -168,8 +169,8 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
         self.continuation = continuation
     }
 
-    // Keep a single ephemeral connection pool. Task delegates remain independent.
-    private static let session: URLSession = {
+    // Separate pools ensure Wi-Fi-only transfers cannot reuse a cellular connection.
+    static func configuration(wifiOnly: Bool) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -177,15 +178,26 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
         config.timeoutIntervalForRequest = 40
         config.timeoutIntervalForResource = 600
         config.urlCache = nil
-        return URLSession(configuration: config)
-    }()
+        config.allowsCellularAccess = !wifiOnly
+        return config
+    }
+
+    static func applyingNetworkPolicy(_ request: URLRequest, wifiOnly: Bool) -> URLRequest {
+        var restricted = request
+        restricted.allowsCellularAccess = !wifiOnly
+        return restricted
+    }
+
+    private static let session = URLSession(configuration: configuration(wifiOnly: false))
+    private static let wifiSession = URLSession(configuration: configuration(wifiOnly: true))
 
     static func fetch(_ request: URLRequest, progress: DownloadProgress, offset: Int64 = 0, total: Int64? = nil) async throws -> (URL, URLResponse) {
         let cancellation = Cancellation()
         return try await withTaskCancellationHandler(operation: {
             try await withCheckedThrowingContinuation { continuation in
                 let delegate = MediaTransfer(progress: progress, offset: offset, total: total, continuation: continuation)
-                let task = session.downloadTask(with: request)
+                let pool = request.allowsCellularAccess ? session : wifiSession
+                let task = pool.downloadTask(with: request)
                 task.delegate = delegate
                 cancellation.start(task)
             }
@@ -223,7 +235,7 @@ final class MediaTransfer: NSObject, URLSessionDownloadDelegate, @unchecked Send
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        completionHandler(Self.applyingNetworkPolicy(request, wifiOnly: !session.configuration.allowsCellularAccess))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,

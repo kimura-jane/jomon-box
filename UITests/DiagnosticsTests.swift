@@ -181,6 +181,88 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
     }
 
+    func testLibraryPreferences() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["ファイル"].tap()
+        let sort = app.buttons["fileSort"]
+        XCTAssertTrue(sort.waitForExistence(timeout: 10))
+        sort.tap()
+        for option in ["名前（昇順）", "名前（降順）", "保存日時（新しい順）", "保存日時（古い順）", "容量（大きい順）", "容量（小さい順）"] {
+            XCTAssertTrue(app.buttons[option].exists)
+        }
+        app.buttons["容量（大きい順）"].tap()
+        let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "容量（大きい順）"), object: sort)
+        XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 10), .completed)
+        app.tabBars.buttons["設定"].tap()
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        if wifi.value as? String == "オン" { wifi.tap() }
+        wifi.tap()
+        XCTAssertEqual(wifi.value as? String, "オン")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        XCTAssertEqual(wifi.value as? String, "オン")
+        wifi.tap()
+        XCTAssertEqual(wifi.value as? String, "オフ")
+        app.tabBars.buttons["ファイル"].tap()
+        XCTAssertTrue(sort.waitForExistence(timeout: 10))
+        XCTAssertEqual(sort.value as? String, "容量（大きい順）")
+        sort.tap()
+        app.buttons["名前（昇順）"].tap()
+    }
+
+    func testDeleteWhileAnotherDownloadWaitsForWiFi() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"
+        app.launch()
+        app.tabBars.buttons["設定"].tap()
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        if wifi.value as? String == "オン" { wifi.tap() }
+        openSample(app)
+        let filename = app.textFields["ファイル名（自動）"]
+        filename.tap()
+        let name = "Busy-" + String(UUID().uuidString.prefix(8))
+        filename.typeText(name + "\n")
+        app.buttons["saveMedia"].tap()
+        let status = app.staticTexts["saveStatus"]
+        let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed)
+
+        app.tabBars.buttons["設定"].tap()
+        wifi.tap()
+        XCTAssertEqual(wifi.value as? String, "オン")
+        openSample(app)
+        app.buttons["saveMedia"].tap()
+        let waiting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Wi-Fi接続待ち"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 15), .completed)
+        app.tabBars.buttons["ファイル"].tap()
+        let stored = app.buttons["mediaFile-" + name + ".mp4"]
+        let actions = app.buttons["mediaActions-" + name + ".mp4"]
+        if !actions.isHittable { app.swipeUp() }
+        XCTAssertTrue(actions.waitForExistence(timeout: 10))
+        actions.tap()
+        let delete = app.buttons["削除"].firstMatch
+        XCTAssertTrue(delete.waitForExistence(timeout: 10))
+        XCTAssertTrue(delete.isEnabled)
+        delete.tap()
+        let alert = app.alerts["ファイルを削除しますか？"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["削除"].tap()
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stored)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
+        app.tabBars.buttons["ブラウザ"].tap()
+        XCTAssertEqual(status.label, "Wi-Fi接続待ち")
+        app.buttons["待機を取り消す"].tap()
+        let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "ダウンロードを取り消しました"), object: status)
+        XCTAssertEqual(XCTWaiter.wait(for: [cancelled], timeout: 10), .completed)
+        app.tabBars.buttons["設定"].tap()
+        wifi.tap()
+        XCTAssertEqual(wifi.value as? String, "オフ")
+    }
+
     func testEmbeddedRuntime() throws {
         let app = XCUIApplication()
         app.launch()

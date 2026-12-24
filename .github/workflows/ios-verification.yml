@@ -47,7 +47,7 @@ jobs:
           "$RUNNER_TEMP/verify-mux"
       - name: Verify real download progress
         run: |
-          swiftc -parse-as-library Sources/MediaTransfer.swift Tests/VerifyTransfer.swift -o "$RUNNER_TEMP/verify-transfer"
+          swiftc -parse-as-library Sources/MediaTransfer.swift Sources/LibraryPreferences.swift Tests/VerifyTransfer.swift -o "$RUNNER_TEMP/verify-transfer"
           python3 Tests/transfer_fixture.py "$RUNNER_TEMP/verify-transfer"
       - name: Compile for device without signing
         run: |
