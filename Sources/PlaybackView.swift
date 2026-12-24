@@ -13,6 +13,7 @@ struct PlaybackView: View {
     @State private var player = AVPlayer()
     @Environment(\.verticalSizeClass) private var verticalSize
     @State private var showTools = false
+    @State private var artworkTask: Task<Void, Never>?
     @State private var preparation: Task<Void, Never>?
     private var landscape: Bool { file.isVideoFile && verticalSize == .compact }
     private var expanded: Bool { landscape && !showTools && !failed }
@@ -151,6 +152,7 @@ struct PlaybackView: View {
             if player.currentItem == nil { open(file, play: !file.isVideoFile || options.autoplay) }
         }
         .onDisappear {
+            artworkTask?.cancel()
             preparation?.cancel()
             remember()
             player.pause()
@@ -158,6 +160,11 @@ struct PlaybackView: View {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
         .onChange(of: scene) { if $0 != .active { remember() } }
+        .onChange(of: options.thumbnails) { enabled in
+            if let item = player.currentItem {
+                updateArtwork(item, url: file, enabled: enabled)
+            }
+        }
         .onChange(of: options.external) { player.allowsExternalPlayback = $0 }
         .onChange(of: options.rate) { value in
             guard file.isVideoFile else { return }
@@ -221,6 +228,7 @@ struct PlaybackView: View {
         file = url
         ended = false
         failed = false
+        artworkTask?.cancel()
         preparation?.cancel()
         player.replaceCurrentItem(with: nil)
         preparation = Task { @MainActor in
@@ -235,7 +243,7 @@ struct PlaybackView: View {
     }
 
     private func start(_ item: AVPlayerItem, url: URL, play: Bool, limit: Double) {
-        PlaybackMetadata.apply(to: item, url: url)
+        updateArtwork(item, url: url, enabled: options.thumbnails)
         player.replaceCurrentItem(with: item)
         player.allowsExternalPlayback = !url.isVideoFile || options.external
         player.defaultRate = url.isVideoFile ? Float(options.rate) : 1
@@ -244,6 +252,17 @@ struct PlaybackView: View {
             if time > 0 && time < limit { player.seek(to: CMTime(seconds: time, preferredTimescale: 600)) }
         }
         if play { player.play() }
+    }
+
+    private func updateArtwork(_ item: AVPlayerItem, url: URL, enabled: Bool) {
+        artworkTask?.cancel()
+        PlaybackMetadata.apply(to: item, url: url)
+        guard enabled, url.isVideoFile else { return }
+        artworkTask = Task { @MainActor in
+            guard let preview = await MediaThumbnail.firstFrame(url, maxSize: 512),
+                  !Task.isCancelled, player.currentItem === item else { return }
+            PlaybackMetadata.apply(to: item, url: url, preview: preview)
+        }
     }
 
     private func advance(_ delta: Int) {
@@ -300,7 +319,7 @@ private enum PlaybackMetadata {
             .withTintColor(.systemBlue, renderingMode: .alwaysOriginal)
     }()
 
-    static func apply(to item: AVPlayerItem, url: URL) {
+    static func apply(to item: AVPlayerItem, url: URL, preview: UIImage? = nil) {
         let name = MediaFilename.playbackTitle(url)
         let title = AVMutableMetadataItem()
         title.identifier = .commonIdentifierTitle
@@ -308,7 +327,7 @@ private enum PlaybackMetadata {
         title.extendedLanguageTag = "und"
         var metadata: [AVMetadataItem] = [title]
         var info: [String: Any] = [MPMediaItemPropertyTitle: name]
-        if let image = icon, let data = image.pngData() {
+        if let image = preview ?? icon, let data = image.pngData() {
             let artwork = AVMutableMetadataItem()
             artwork.identifier = .commonIdentifierArtwork
             artwork.value = data as NSData

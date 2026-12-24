@@ -86,6 +86,16 @@ extension URL {
     var isVideoFile: Bool { ["mp4", "mov", "m4v"].contains(pathExtension.lowercased()) }
 }
 
+enum MediaThumbnail {
+    static func firstFrame(_ file: URL, maxSize: CGFloat) async -> UIImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+        guard let frame = try? await generator.image(at: .zero), !Task.isCancelled else { return nil }
+        return UIImage(cgImage: frame.image)
+    }
+}
+
 struct MediaPreview: View {
     let file: URL
     @AppStorage("video.thumbnails") private var enabled = true
@@ -105,12 +115,8 @@ struct MediaPreview: View {
         .task(id: enabled) {
             image = nil
             guard enabled, file.isVideoFile else { return }
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 216, height: 216)
-            if let frame = try? await generator.image(at: .zero), !Task.isCancelled {
-                image = UIImage(cgImage: frame.image)
-            }
+            let preview = await MediaThumbnail.firstFrame(file, maxSize: 216)
+            if !Task.isCancelled { image = preview }
         }
     }
 }
