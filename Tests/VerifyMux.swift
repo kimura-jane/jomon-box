@@ -39,7 +39,7 @@ import AVFoundation
         let normal = try await MediaMux.correctedPlayback(result)
         precondition(normal == nil)
         let padded = AVMutableComposition()
-        try padded.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result, at: .zero)
+        try await padded.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result, at: .zero)
         padded.insertEmptyTimeRange(CMTimeRange(start: movieLength, duration: movieLength))
         let doubled = try await padded.load(.duration)
         precondition(abs(doubled.seconds - 2 * movieLength.seconds) < 0.05)

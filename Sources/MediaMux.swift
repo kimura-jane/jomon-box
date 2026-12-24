@@ -28,7 +28,7 @@ enum MediaMux {
         }
         guard duration.seconds - end.seconds > 0.25, end.seconds > 0 else { return nil }
         let trimmed = AVMutableComposition()
-        try trimmed.insertTimeRange(CMTimeRange(start: .zero, duration: end), of: asset, at: .zero)
+        try await trimmed.insertTimeRange(CMTimeRange(start: .zero, duration: end), of: asset, at: .zero)
         return trimmed
     }
 
