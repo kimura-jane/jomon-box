@@ -288,6 +288,7 @@ struct ActiveBrowser: View {
     @State private var address = ""
     @State private var draft: SaveDraft?
     @State private var showingHistory = false
+    @State private var showingTabs = false
     @FocusState private var addressFocused: Bool
 
     private var savePageURL: URL? {
@@ -299,16 +300,33 @@ struct ActiveBrowser: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TextField("URL・検索", text: $address)
-                    .keyboardType(.webSearch)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.go)
-                    .focused($addressFocused)
-                    .onSubmit { addressFocused = false; page.open(address) }
-                    .padding(10)
-                    .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
-                    .accessibilityIdentifier("browserAddress")
+                HStack(spacing: 0) {
+                    TextField("URL・検索", text: $address)
+                        .keyboardType(.webSearch)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .focused($addressFocused)
+                        .onSubmit { addressFocused = false; page.open(address) }
+                        .padding(.leading, 10)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("browserAddress")
+                    if !address.isEmpty {
+                        Button {
+                            addressFocused = true
+                            address = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("URLを消去")
+                        .accessibilityIdentifier("clearBrowserAddress")
+                    }
+                }
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
                 Button { addressFocused = false; if page.loading { page.webView.stopLoading() } else { page.webView.reload() } } label: {
                     Image(systemName: page.loading ? "xmark" : "arrow.clockwise").frame(width: 44, height: 44)
                 }.accessibilityLabel(page.loading ? "停止" : "再読み込み")
@@ -342,14 +360,17 @@ struct ActiveBrowser: View {
                 Button { page.webView.goForward() } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                     .disabled(!page.canGoForward).accessibilityLabel("進む")
                 Spacer()
-                Menu {
-                    ForEach(pages.indices, id: \.self) { i in BrowserTabButton(page: pages[i]) { selectTab(i) } }
-                    Divider()
-                    Button(action: newTab) { Label("新規タブ", systemImage: "plus") }.disabled(tabCount >= 8)
-                    Button(role: .destructive, action: closeTab) { Label("このタブを閉じる", systemImage: "xmark") }
+                Button {
+                    addressFocused = false
+                    showingTabs = true
                 } label: {
-                    Image(systemName: "square.on.square").frame(width: 44, height: 44)
-                }.accessibilityLabel("タブ (\(tabCount))")
+                    Image(systemName: "square.on.square")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("タブ (\(tabCount))")
+                .accessibilityIdentifier("browserTabs")
                 Spacer()
                 Button { showingHistory = true } label: { Image(systemName: "clock").frame(width: 44, height: 44) }
                     .accessibilityLabel("保存履歴")
@@ -378,6 +399,42 @@ struct ActiveBrowser: View {
         }
         .sheet(item: $draft) { value in SaveMediaView(library: library, draft: value) }
         .sheet(isPresented: $showingHistory) { DownloadHistoryView(library: library) }
+        .sheet(isPresented: $showingTabs) {
+            NavigationStack {
+                List {
+                    Section {
+                        ForEach(pages.indices, id: \.self) { i in
+                            BrowserTabButton(page: pages[i]) {
+                                showingTabs = false
+                                selectTab(i)
+                            }
+                        }
+                    }
+                    Section {
+                        Button {
+                            showingTabs = false
+                            newTab()
+                        } label: {
+                            Label("新規タブ", systemImage: "plus")
+                        }
+                        .disabled(tabCount >= 8)
+                        Button(role: .destructive) {
+                            showingTabs = false
+                            closeTab()
+                        } label: {
+                            Label("このタブを閉じる", systemImage: "xmark")
+                        }
+                    }
+                }
+                .navigationTitle("タブ")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("閉じる") { showingTabs = false }
+                    }
+                }
+            }
+        }
     }
 }
 

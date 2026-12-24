@@ -22,9 +22,19 @@ final class DiagnosticsTests: XCTestCase {
         let address = app.textFields["browserAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["URLから保存"].exists)
+        replaceAddress(app, address: address, with: url)
+    }
+    private func replaceAddress(_ app: XCUIApplication, address: XCUIElement, with url: String) {
+        let clear = app.buttons["clearBrowserAddress"]
+        if clear.exists {
+            XCTAssertTrue(clear.isHittable, app.debugDescription)
+            clear.tap()
+            XCTAssertTrue(["", "URL・検索"].contains(address.value as? String ?? ""), app.debugDescription)
+        }
         address.tap()
         address.typeText(url + "\n")
     }
+
     private func openSample(_ app: XCUIApplication) {
         enterAddress(app, "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")
         XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
@@ -87,8 +97,7 @@ final class DiagnosticsTests: XCTestCase {
         app.tabBars.buttons["ブラウザ"].tap()
         let address = app.textFields["browserAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
-        address.tap()
-        address.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md\n")
+        replaceAddress(app, address: address, with: "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md")
         let menu = app.buttons["downloadPage"]
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
         // The toolbar must remain accessible while navigation completes.
@@ -116,9 +125,18 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md"), object: address)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed)
-        app.buttons["タブ (1)"].tap()
-        app.buttons["このタブを閉じる"].tap()
+        let tabs = app.buttons["browserTabs"]
+        let tabsReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: tabs)
+        XCTAssertEqual(XCTWaiter.wait(for: [tabsReady], timeout: 15), .completed, app.debugDescription)
+        tabs.tap()
+        let close = app.buttons["このタブを閉じる"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        close.tap()
         XCTAssertTrue(app.buttons["YouTube"].waitForExistence(timeout: 10))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["YouTube"].waitForExistence(timeout: 10))
+        XCTAssertTrue(["", "URL・検索"].contains(address.value as? String ?? ""), app.debugDescription)
         app.tabBars.buttons["ファイル"].tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "folder-Test-")).firstMatch.waitForExistence(timeout: 10))
     }
