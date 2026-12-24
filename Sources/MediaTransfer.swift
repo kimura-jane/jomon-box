@@ -1,5 +1,30 @@
 import Foundation
 
+// Owned by MediaLibrary on the main actor. Each event frees at most one slot.
+struct DownloadQueue<Item: Identifiable> {
+    private(set) var active: [Item] = []
+    private(set) var waiting: [Item] = []
+
+    mutating func enqueue(_ job: Item) -> Item? {
+        if active.count == 3 {
+            waiting.append(job)
+            return nil
+        }
+        active.append(job)
+        return job
+    }
+
+    mutating func finish(_ id: Item.ID) -> Item? {
+        guard let index = active.firstIndex(where: { $0.id == id }) else { return nil }
+        active.remove(at: index)
+        guard !waiting.isEmpty else { return nil }
+        let next = waiting.removeFirst()
+        active.append(next)
+        return next
+    }
+}
+
+
 // The session delegate runs on a serial queue, while SwiftUI reads snapshots
 // on the main actor. Use a lock to avoid racing or queuing UI updates per packet.
 final class DownloadProgress: @unchecked Sendable {

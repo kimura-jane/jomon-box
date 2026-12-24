@@ -25,8 +25,9 @@ struct DownloadRecord: Identifiable, Codable {
     }
 
     @Published private(set) var localOperation = false
-    @Published private(set) var active: [Job] = []
-    @Published private(set) var waiting: [Job] = []
+    @Published private var queue = DownloadQueue<Job>()
+    var active: [Job] { queue.active }
+    var waiting: [Job] { queue.waiting }
     private var failures = 0
     var busy: Bool { localOperation || !active.isEmpty || !waiting.isEmpty }
     @Published private(set) var status = ""
@@ -121,23 +122,18 @@ struct DownloadRecord: Identifiable, Codable {
             return
         }
         if active.isEmpty { failures = 0 }
-        waiting.append(Job(url: url, name: name, folder: folder, compact: compact))
-        startNext()
+        let job = Job(url: url, name: name, folder: folder, compact: compact)
+        if let next = queue.enqueue(job) { start(next) }
     }
 
-    private func startNext() {
-        while active.count < 3, !waiting.isEmpty {
-            let job = waiting.removeFirst()
-            active.append(job)
-            Task { await run(job) }
-        }
+    private func start(_ job: Job) {
+        Task { await run(job) }
     }
 
     private func run(_ job: Job) async {
         let progress = job.progress
         defer {
-            active.removeAll { $0.id == job.id }
-            startNext()
+            if let next = queue.finish(job.id) { start(next) }
             if active.isEmpty && failures > 0 && status == "保存完了" {
                 status = "\(failures)件の保存に失敗しました。保存履歴を確認してください。"
             }

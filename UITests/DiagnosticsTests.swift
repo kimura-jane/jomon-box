@@ -23,9 +23,6 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["URLから保存"].exists)
         address.tap()
-        if let previous = address.value as? String, previous.hasPrefix("https://") {
-            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
-        }
         address.typeText(url + "\n")
     }
     private func openSample(_ app: XCUIApplication) {
@@ -91,9 +88,6 @@ final class DiagnosticsTests: XCTestCase {
         let address = app.textFields["browserAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         address.tap()
-        if let previous = address.value as? String, previous.hasPrefix("https://") {
-            address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count))
-        }
         address.typeText("https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md\n")
         let menu = app.buttons["downloadPage"]
         XCTAssertTrue(menu.waitForExistence(timeout: 15))
@@ -122,6 +116,9 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md"), object: address)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed)
+        app.buttons["タブ (1)"].tap()
+        app.buttons["このタブを閉じる"].tap()
+        XCTAssertTrue(app.buttons["YouTube"].waitForExistence(timeout: 10))
         app.tabBars.buttons["ファイル"].tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "folder-Test-")).firstMatch.waitForExistence(timeout: 10))
     }
