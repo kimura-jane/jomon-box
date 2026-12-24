@@ -12,7 +12,7 @@ struct JomonBoxApp: App {
 
 struct ContentView: View {
     @StateObject private var library = MediaLibrary()
-    @State private var tab = 0
+    @AppStorage("jomonBox.lastTab") private var tab = 0
 
     var body: some View {
         TabView(selection: $tab) {

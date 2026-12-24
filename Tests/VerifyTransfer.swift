@@ -3,6 +3,19 @@ import Foundation
 @main
 struct VerifyTransfer {
     static func main() async throws {
+        struct Item: Identifiable { let id: Int }
+        var queue = DownloadQueue<Item>()
+        let started = (1...5).compactMap { queue.enqueue(Item(id: $0))?.id }
+        precondition(started == [1, 2, 3])
+        precondition(queue.waiting.map { $0.id } == [4, 5])
+        let fourth = queue.finish(2)
+        let duplicate = queue.finish(2)
+        let fifth = queue.finish(1)
+        precondition(fourth?.id == 4 && duplicate == nil && fifth?.id == 5)
+        precondition(queue.active.map { $0.id } == [3, 4, 5])
+        for id in [5, 3, 4] { _ = queue.finish(id) }
+        precondition(queue.active.isEmpty && queue.waiting.isEmpty)
+        print("Verified concurrent limit, FIFO and out-of-order completion")
         try await verifyParts()
         if let host = ProcessInfo.processInfo.environment["TEST_MEDIA_HOST"] {
             try await benchmark(host)
