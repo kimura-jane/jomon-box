@@ -89,6 +89,12 @@ final class DiagnosticsTests: XCTestCase {
         let actions = app.buttons[stored.identifier.replacingOccurrences(of: "mediaFile-", with: "mediaActions-")]
         XCTAssertTrue(actions.waitForExistence(timeout: 10))
         actions.tap()
+        let reset = app.buttons["未再生に戻す"].firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        reset.tap()
+        let unplayed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "未再生"), object: stored)
+        XCTAssertEqual(XCTWaiter.wait(for: [unplayed], timeout: 5), .completed)
+        actions.tap()
         let export = app.buttons["音声に変換（M4A）"].firstMatch
         XCTAssertTrue(export.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["ファイルに保存"].firstMatch.exists)

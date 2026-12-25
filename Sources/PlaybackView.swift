@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AVKit
 import MediaPlayer
 
@@ -170,6 +171,11 @@ struct PlaybackView: View {
             guard file.isVideoFile else { return }
             player.defaultRate = Float(value)
             if player.rate > 0 { player.rate = Float(value) }
+        }
+        .onReceive(player.publisher(for: \.timeControlStatus).removeDuplicates()) { state in
+            if state == .playing, player.currentItem != nil {
+                UserDefaults.standard.set(true, forKey: VideoOptions.playedKey(file))
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
             guard let item = note.object as? AVPlayerItem, item === player.currentItem, file.isVideoFile else { return }

@@ -2,15 +2,28 @@ import SwiftUI
 
 struct MediaRow: View {
     let file: URL
+    @AppStorage private var played: Bool
+    @AppStorage private var position: Double
+
+    init(file: URL) {
+        self.file = file
+        _played = AppStorage(wrappedValue: false, VideoOptions.playedKey(file))
+        _position = AppStorage(wrappedValue: 0, VideoOptions.positionKey(file))
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             MediaPreview(file: file)
             VStack(alignment: .leading, spacing: 4) {
                 Text(file.lastPathComponent).lineLimit(2).foregroundStyle(.primary)
-                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                HStack(spacing: 8) {
+                    Text(played || position > 0 ? "再生済み" : "未再生")
+                        .foregroundStyle(played || position > 0 ? Color.secondary : Color.accentColor)
+                    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                            .foregroundStyle(.secondary)
+                    }
+                }.font(.caption)
             }
             Spacer(minLength: 0)
         }

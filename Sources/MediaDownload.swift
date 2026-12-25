@@ -14,6 +14,7 @@ struct ResolvedMedia: Decodable {
     let audioURL: URL?
     let audioHeaders: [String: String]?
     let title: String?
+    let duration: Double?
     let error: String?
 }
 
@@ -30,9 +31,9 @@ enum MediaDownload {
         return sources.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
-    static func request(for input: URL, compact: Bool) async throws -> (URLRequest, String?, URLRequest?, Int64?, Int64?) {
+    static func request(for input: URL, compact: Bool) async throws -> (URLRequest, String?, URLRequest?, Int64?, Int64?, Double?) {
         guard isHTTPS(input) else { throw MediaDownloadError(message: "HTTPSのURLを入力してください。") }
-        guard isPost(input) else { return (URLRequest(url: input), nil, nil, nil, nil) }
+        guard isPost(input) else { return (URLRequest(url: input), nil, nil, nil, nil, nil) }
         let raw = await Task.detached(priority: .userInitiated) {
             compact ? JBResolveCompactMedia(input.absoluteString) : JBResolveMedia(input.absoluteString)
         }.value
@@ -47,7 +48,7 @@ enum MediaDownload {
             throw MediaDownloadError(message: "音声のURLが無効です。")
         }
         return (makeRequest(url, resolved.headers), resolved.title,
-                resolved.audioURL.map { makeRequest($0, resolved.audioHeaders) }, resolved.chunk, resolved.audioChunk)
+                resolved.audioURL.map { makeRequest($0, resolved.audioHeaders) }, resolved.chunk, resolved.audioChunk, resolved.duration)
     }
 
     private static func makeRequest(_ url: URL, _ headers: [String: String]?) -> URLRequest {
@@ -62,7 +63,7 @@ enum MediaDownload {
 
     static func save(input: URL, folder: URL, preferredName: String = "", compact: Bool = false, wifiOnly: Bool = false, progress: DownloadProgress = DownloadProgress()) async throws -> URL {
         progress.begin(.preparing)
-        let (request, title, audio, chunk, audioChunk) = try await request(for: input, compact: compact)
+        let (request, title, audio, chunk, audioChunk, expected) = try await request(for: input, compact: compact)
         let ((temp, response), audioFile) = try await MediaParts.receive(
             MediaTransfer.applyingNetworkPolicy(request, wifiOnly: wifiOnly),
             audio: audio.map { MediaTransfer.applyingNetworkPolicy($0, wifiOnly: wifiOnly) },
@@ -97,7 +98,7 @@ enum MediaDownload {
             let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? FileManager.default.removeItem(at: output) }
             progress.begin(.merging)
-            try await MediaMux.combine(video: staging, audio: track, output: output)
+            try await MediaMux.combine(video: staging, audio: track, output: output, expected: expected)
             progress.begin(.finishing)
             try await validate(output, requireVideo: true)
             return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName, useTitle: isPost(input))
@@ -105,6 +106,9 @@ enum MediaDownload {
         progress.begin(.finishing)
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
+        if let expected, ext == "mp4" {
+            try await MediaMux.normalizeDownload(staging, expected: expected)
+        }
         return try place(staging, title: name, folder: folder, preferredName: preferredName, useTitle: isPost(input))
     }
 

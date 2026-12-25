@@ -2,6 +2,7 @@
 No cookies, credentials, DRM decryption, remote JS scripts or subprocesses.
 """
 import json
+import math
 import re
 from urllib.parse import urlsplit
 
@@ -133,7 +134,12 @@ def resolve(url, compact=False):
                     raise
                 logger.needs_js = False
                 info = ydl.extract_info(url, download=False)
-            return select_result(info)
+            result = select_result(info)
+            if "url" in result:
+                seconds = info.get("duration")
+                if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0:
+                    result["duration"] = seconds
+            return result
     except Exception as exc:
         return {"error": failure_message(exc, logger.needs_js)}
 

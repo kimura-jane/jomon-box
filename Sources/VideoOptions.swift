@@ -11,6 +11,26 @@ struct VideoOptions: DynamicProperty {
     @AppStorage("video.rate") var rate = 1.0
     @AppStorage("video.external") var external = true
     @AppStorage("video.rotation") var rotation = 0
+    static func playedKey(_ file: URL) -> String {
+        "media.played." + file.pathComponents.suffix(2).joined(separator: "/")
+    }
+
+    static func clearPlayback(_ file: URL) {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: playedKey(file))
+        defaults.removeObject(forKey: positionKey(file))
+    }
+
+    static func movePlayback(from file: URL, to target: URL) {
+        let defaults = UserDefaults.standard
+        for key in [positionKey, playedKey] {
+            let source = key(file), destination = key(target)
+            guard source != destination else { continue }
+            defaults.set(defaults.object(forKey: source), forKey: destination)
+            defaults.removeObject(forKey: source)
+        }
+    }
+
     static func positionKey(_ file: URL) -> String {
         "video.position." + file.pathComponents.suffix(2).joined(separator: "/")
     }

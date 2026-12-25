@@ -2,11 +2,50 @@ import Foundation
 import AVFoundation
 
 @main struct VerifyMux {
+    // 12 seconds of samples followed by one frame held until 24 seconds.
+    static func frozenTail(_ url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 128, AVVideoHeightKey: 128,
+            AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: false]
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                                         kCVPixelBufferWidthKey as String: 128, kCVPixelBufferHeightKey as String: 128])
+        writer.add(input)
+        precondition(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<24 {
+            for _ in 0..<500 where !input.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            var buffer: CVPixelBuffer?
+            precondition(CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer) == kCVReturnSuccess)
+            let pixel = buffer!
+            CVPixelBufferLockBaseAddress(pixel, [])
+            memset(CVPixelBufferGetBaseAddress(pixel)!, Int32(i * 8), CVPixelBufferGetDataSize(pixel))
+            CVPixelBufferUnlockBaseAddress(pixel, [])
+            precondition(adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(i), timescale: 2)))
+        }
+        writer.endSession(atSourceTime: CMTime(value: 24, timescale: 1))
+        input.markAsFinished()
+        await writer.finishWriting()
+        precondition(writer.status == .completed)
+    }
+
     static func main() async throws {
         let source = URL(fileURLWithPath: "Tests/fixtures/sample.mp4")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let heldURL = folder.appendingPathComponent("held.mp4")
+        try await frozenTail(heldURL)
+        let held = AVURLAsset(url: heldURL)
+        let reported = try await held.load(.duration)
+        precondition(abs(reported.seconds - 24) < 0.1)
+        let repaired = try await MediaMux.correctedPlayback(held)
+        let playable = try await repaired!.load(.duration)
+        precondition(playable.seconds >= 11.5 && playable.seconds <= 12.1)
         let original = folder.appendingPathComponent("動画.mp4")
         try FileManager.default.copyItem(at: source, to: original)
         let first = try await AudioExport.extract(from: original)
@@ -36,6 +75,19 @@ import AVFoundation
         let result = AVURLAsset(url: target)
         let movieLength = try await result.load(.duration)
         precondition(movieLength.seconds > 0.8 && movieLength.seconds < 1.2)
+        let longMovie = CMTime(seconds: 6000, preferredTimescale: 600)
+        let shortMovie = MediaMux.boundedLength(longMovie, expected: 3000)
+        precondition(shortMovie.seconds >= 3000 && shortMovie.seconds < 3001)
+        precondition(MediaMux.boundedLength(longMovie, expected: nil) == longMovie)
+        precondition(MediaMux.boundedLength(longMovie, expected: 5999) == longMovie)
+        // Exercise real compressed packet reads on a continuous movie longer than 8s.
+        let continuous = AVMutableComposition()
+        for i in 0..<12 {
+            try await continuous.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result,
+                                                 at: CMTimeMultiply(movieLength, multiplier: Int32(i)))
+        }
+        let continuousFix = try await MediaMux.correctedPlayback(continuous)
+        precondition(continuousFix == nil)
         let normal = try await MediaMux.correctedPlayback(result)
         precondition(normal == nil)
         // AVMutableComposition may discard trailing empty edits. Supply the

@@ -239,12 +239,10 @@ struct DownloadRecord: Identifiable, Codable {
             status = "\(action.verb)中… \(index + 1)/\(items.count)"
             do {
                 guard known.contains(file) else { throw MediaDownloadError(message: "ファイルが見つかりません。") }
-                let defaults = UserDefaults.standard
-                let key = VideoOptions.positionKey(file)
                 switch action {
                 case .delete:
                     try fm.removeItem(at: file)
-                    defaults.removeObject(forKey: key)
+                    VideoOptions.clearPlayback(file)
                 case .move(let folder):
                     let destination = try directory(folder)
                     guard destination.standardizedFileURL.path != file.deletingLastPathComponent().standardizedFileURL.path else {
@@ -253,11 +251,7 @@ struct DownloadRecord: Identifiable, Codable {
                     let name = file.deletingPathExtension().lastPathComponent
                     let target = MediaFilename.available(name, in: destination, ext: file.pathExtension)
                     try fm.moveItem(at: file, to: target)
-                    let nextKey = VideoOptions.positionKey(target)
-                    if key != nextKey {
-                        defaults.set(defaults.object(forKey: key), forKey: nextKey)
-                        defaults.removeObject(forKey: key)
-                    }
+                    VideoOptions.movePlayback(from: file, to: target)
                 case .audio:
                     guard file.isVideoFile else { throw AudioExport.Failure("動画を選択してください。") }
                     _ = try await AudioExport.extract(from: file)
@@ -273,7 +267,7 @@ struct DownloadRecord: Identifiable, Codable {
 
     func remove(_ file: URL) {
         guard !localOperation, files.contains(file) else { return }
-        do { try fm.removeItem(at: file); UserDefaults.standard.removeObject(forKey: VideoOptions.positionKey(file)); refresh(); status = "削除しました" }
+        do { try fm.removeItem(at: file); VideoOptions.clearPlayback(file); refresh(); status = "削除しました" }
         catch { status = error.localizedDescription }
     }
 }
@@ -443,6 +437,7 @@ struct FilesView: View {
             get: { actionFile != nil },
             set: { if !$0 { actionFile = nil } }
         ), presenting: actionFile) { selected in
+            resetButton(selected)
             if selected.isVideoFile {
                 Button("音声に変換（M4A）") { Task { await library.extractAudio(selected) } }
                     .disabled(library.busy)
@@ -491,6 +486,7 @@ struct FilesView: View {
     }
 
     @ViewBuilder private func fileActions(_ file: URL) -> some View {
+        resetButton(file)
         if file.isVideoFile { audioButton(file) }
         Button { presentedFile = .export(file) } label: {
             Label("ファイルに保存", systemImage: "folder")
@@ -499,6 +495,12 @@ struct FilesView: View {
         Button(role: .destructive) { deleting = file; showDelete = true } label: {
             Label("削除", systemImage: "trash")
         }.disabled(library.localOperation)
+    }
+
+    private func resetButton(_ file: URL) -> some View {
+        Button("未再生に戻す") {
+            VideoOptions.clearPlayback(file)
+        }
     }
 
     private func audioButton(_ file: URL) -> some View {

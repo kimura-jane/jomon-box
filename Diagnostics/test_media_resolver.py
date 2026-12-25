@@ -35,11 +35,13 @@ class ResolverTests(unittest.TestCase):
         from unittest.mock import MagicMock, patch
         engine = MagicMock()
         client = engine.YoutubeDL.return_value.__enter__.return_value
-        client.extract_info.side_effect = [TimeoutError("Read timed out"), sample(),
+        client.extract_info.side_effect = [TimeoutError("Read timed out"), sample(duration=3012.5),
                                            Exception("Sign in to confirm you're not a bot")]
         with patch.dict(sys.modules, {"yt_dlp": engine}):
             url = "https://m.youtube.com/watch?v=abcdefghijk"
-            self.assertEqual(resolve(url)["url"], sample()["url"])
+            resolved = resolve(url)
+            self.assertEqual(resolved["url"], sample()["url"])
+            self.assertEqual(resolved["duration"], 3012.5)
             self.assertEqual(client.extract_info.call_count, 2)
             self.assertIn("（BOT）", resolve(url, compact=True)["error"])
             self.assertEqual(client.extract_info.call_count, 3)
