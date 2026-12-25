@@ -15,47 +15,78 @@ enum MediaMux {
         return CMTimeRange(start: start, end: end)
     }
 
-    // Probe compressed packets, not decoded pixels. A static shot still has
-    // timestamps. A held last frame with no more packets does not.
-    private static func packetEnd(_ asset: AVAsset, track: AVAssetTrack, range: CMTimeRange) throws -> CMTime {
-        let start = range.start.seconds
-        let end = range.end.seconds
-        guard end - start > 8 else { return range.end }
-        func read(from seconds: Double, firstOnly: Bool) throws -> Double? {
-            try Task.checkCancellation()
-            let reader = try AVAssetReader(asset: asset)
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { throw failure }
-            reader.add(output)
-            let from = CMTime(seconds: seconds, preferredTimescale: 60000)
-            reader.timeRange = CMTimeRange(start: from, end: range.end)
-            guard reader.startReading() else { throw failure }
-            defer { reader.cancelReading() }
-            var latest: Double?
-            while let buffer = output.copyNextSampleBuffer() {
-                try Task.checkCancellation()
-                let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-                guard pts.isFinite else { throw failure }
-                if pts < seconds - 0.001 { continue }
-                let length = CMSampleBufferGetDuration(buffer).seconds
-                let finish = pts + (length.isFinite && length > 0 && length < 5 ? length : 0.05)
-                latest = max(latest ?? finish, finish)
-                if firstOnly { return latest }
+    // AVAssetReader can report a held frame at the requested seek time.
+    // Inspect the final MP4 decoding-time run instead, without reading media data.
+    private struct TimingTable {
+        let file: FileHandle
+        typealias Box = Range<UInt64>
+
+        func word(_ offset: UInt64) throws -> UInt64 {
+            try file.seek(toOffset: offset)
+            guard let data = try file.read(upToCount: 4), data.count == 4 else { throw failure }
+            return data.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        }
+
+        func children(_ parent: Box, _ name: String) throws -> [Box] {
+            let kind = name.utf8.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+            var result: [Box] = []
+            var offset = parent.lowerBound
+            for _ in 0..<4096 {
+                let remaining = parent.upperBound - offset
+                if remaining < 8 { return result }
+                var size = try word(offset)
+                let type = try word(offset + 4)
+                var header: UInt64 = 8
+                if size == 1 {
+                    guard remaining >= 16 else { throw failure }
+                    size = try (word(offset + 8) << 32) | word(offset + 12)
+                    header = 16
+                } else if size == 0 { size = remaining }
+                guard size >= header, size <= remaining else { throw failure }
+                if type == kind { result.append((offset + header)..<(offset + size)) }
+                offset += size
             }
-            guard reader.status == .completed else { throw failure }
-            return latest
+            throw failure
         }
-        if try read(from: end - 4, firstOnly: true) != nil { return range.end }
-        var low = start, high = end - 4
-        while high - low > 3 {
-            let mid = (low + high) / 2
-            if try read(from: mid, firstOnly: true) == nil { high = mid }
-            else { low = mid }
+
+        func field(_ box: Box, _ index: UInt64) throws -> UInt64 {
+            guard box.upperBound - box.lowerBound >= index + 4 else { throw failure }
+            return try word(box.lowerBound + index)
         }
-        guard let last = try read(from: max(start, low - 1), firstOnly: false),
-              last > start, end - last >= 5 else { return range.end }
-        return CMTime(seconds: last, preferredTimescale: 60000)
+
+        func heldTails() throws -> [Int32: Double] {
+            let root = UInt64(0)..<(try file.seekToEnd())
+            guard let movie = try children(root, "moov").first,
+                  try children(movie, "mvex").isEmpty else { return [:] }
+            var tails: [Int32: Double] = [:]
+            for track in try children(movie, "trak") {
+                guard let header = try children(track, "tkhd").first,
+                      let media = try children(track, "mdia").first,
+                      let timing = try children(media, "mdhd").first,
+                      let info = try children(media, "minf").first,
+                      let table = try children(info, "stbl").first,
+                      let times = try children(table, "stts").first else { continue }
+                let id = try field(header, field(header, 0) >> 24 == 1 ? 20 : 12)
+                let scale = try field(timing, field(timing, 0) >> 24 == 1 ? 20 : 12)
+                let count = try field(times, 4)
+                guard scale > 0, count >= 2 else { continue }
+                let last = 8 * count
+                guard try field(times, last) == 1 else { continue }
+                let delta = try field(times, last + 4)
+                let previous = try field(times, last - 4)
+                guard previous > 0, previous <= scale, delta > scale * 5,
+                      delta > previous * 10 else { continue }
+                tails[Int32(truncatingIfNeeded: id)] = Double(delta - previous) / Double(scale)
+            }
+            return tails
+        }
+    }
+
+    private static func heldTails(_ asset: AVAsset) -> [Int32: Double] {
+        guard let url = (asset as? AVURLAsset)?.url, url.isFileURL,
+              let file = try? FileHandle(forReadingFrom: url) else { return [:] }
+        defer { try? file.close() }
+        return (try? TimingTable(file: file).heldTails()) ?? [:]
     }
 
     static func boundedLength(_ length: CMTime, expected: Double?) -> CMTime {
@@ -76,11 +107,16 @@ enum MediaMux {
         guard duration.isNumeric else { return nil }
         let tracks = try await asset.load(.tracks).filter { $0.mediaType == .video || $0.mediaType == .audio }
         guard tracks.contains(where: { $0.mediaType == .video }) else { return nil }
+        let tails = heldTails(asset)
         var end = CMTime.zero
         for track in tracks {
             let range = try await samples(track)
-            let finalPacket = (try? packetEnd(asset, track: track, range: range)) ?? range.end
-            end = CMTimeMaximum(end, finalPacket)
+            var finish = range.end
+            if let tail = tails[track.trackID], tail < range.duration.seconds,
+               tail >= range.duration.seconds * 0.1 {
+                finish = CMTimeSubtract(range.end, CMTime(seconds: tail, preferredTimescale: 60000))
+            }
+            end = CMTimeMaximum(end, finish)
         }
         guard duration.seconds - end.seconds > 0.25, end.seconds > 0 else { return nil }
         let trimmed = AVMutableComposition()
