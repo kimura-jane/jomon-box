@@ -36,7 +36,7 @@ final class DiagnosticsTests: XCTestCase {
     }
 
     private func openSample(_ app: XCUIApplication) {
-        enterAddress(app, "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")
+        enterAddress(app, "https://cdn.jsdelivr.net/gh/kimura-jane/jomon-box@8f24ca125e782bee83079834ca44577d90a91766/Tests/fixtures/sample.mp4")
         XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
     }
     func testSaveRequiresPermissionAndValidURL() throws {

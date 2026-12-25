@@ -39,7 +39,7 @@ struct VerifyTransfer {
 
         // Exercise the real URLSession delegate, not a simulated percentage.
         progress.begin(.media)
-        let url = URL(string: "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")!
+        let url = URL(string: "https://cdn.jsdelivr.net/gh/kimura-jane/jomon-box@8f24ca125e782bee83079834ca44577d90a91766/Tests/fixtures/sample.mp4")!
         var downloaded: URL?
         let fixture = try Data(contentsOf: URL(fileURLWithPath: "Tests/fixtures/sample.mp4"))
         for attempt in 1...3 {
