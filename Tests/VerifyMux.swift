@@ -40,11 +40,21 @@ import AVFoundation
         defer { try? FileManager.default.removeItem(at: folder) }
         let heldURL = folder.appendingPathComponent("held.mp4")
         try await frozenTail(heldURL)
-        let held = AVURLAsset(url: heldURL)
+        let held = AVURLAsset(url: heldURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let reported = try await held.load(.duration)
         precondition(abs(reported.seconds - 24) < 0.1)
         let repaired = try await MediaMux.correctedPlayback(held)
-        let playable = try await repaired!.load(.duration)
+        guard let repaired else {
+            let data = try Data(contentsOf: heldURL)
+            for name in ["mdhd", "stts", "tkhd", "elst", "ctts", "mvex", "stsz"] {
+                if let found = data.range(of: Data(name.utf8)) {
+                    let raw = data[found.upperBound...].prefix(60).map { String(format: "%02x", $0) }.joined()
+                    FileHandle.standardError.write(Data("\(name) = \(raw)\n".utf8))
+                }
+            }
+            fatalError("Held last frame not detected")
+        }
+        let playable = try await repaired.load(.duration)
         precondition(playable.seconds >= 11.5 && playable.seconds <= 12.1)
         let original = folder.appendingPathComponent("動画.mp4")
         try FileManager.default.copyItem(at: source, to: original)
