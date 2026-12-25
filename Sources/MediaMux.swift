@@ -143,6 +143,11 @@ enum MediaMux {
             }
         }
         if actual.seconds <= expected { return actual }
+        let shorter = CMTimeMinimum(video, audio)
+        if actual.seconds - expected > slack, abs(shorter.seconds - expected) <= slack {
+            // One track matches the source, including its sub-second packet end.
+            return shorter
+        }
         if expected.rounded() == expected, actual.seconds - expected <= slack,
            abs(video.seconds - audio.seconds) <= 0.25 { return actual }
         return CMTime(seconds: expected, preferredTimescale: 60000)
