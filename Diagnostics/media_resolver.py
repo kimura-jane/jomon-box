@@ -4,7 +4,7 @@ No cookies, credentials, DRM decryption, remote JS scripts or subprocesses.
 import json
 import math
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 HOSTS = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com")
 FORMAT = "best[ext=mp4][protocol=https][vcodec^=avc1][acodec^=mp4a]/bestvideo[ext=mp4][protocol=https][vcodec^=avc1]+bestaudio[ext=m4a][protocol=https][acodec^=mp4a]/best[ext=mp4][protocol=https]"
@@ -113,6 +113,36 @@ def failure_message(error, needs_js):
         return "対応する映像・音声の組み合わせがありません（FORMAT）。"
     return "動画情報を取得できませんでした（INFO）。"
 
+def source_duration(info, result):
+    """Prefer fractional source timing. Never expose query strings in diagnostics."""
+    value = info.get("duration")
+    page = value if type(value) in (int, float) and math.isfinite(value) and value > 0 else None
+    if page is not None and not float(page).is_integer():
+        return page
+    durations = []
+    for key in ("url", "audioURL"):
+        if key not in result:
+            continue
+        try:
+            url = urlsplit(result[key])
+            if not (url.hostname or "").endswith(".googlevideo.com"):
+                return page
+            values = parse_qs(url.query, max_num_fields=256).get("dur", [])
+            if len(values) != 1:
+                return page
+            seconds = float(values[0])
+            if not math.isfinite(seconds) or seconds <= 0:
+                return page
+            durations.append(seconds)
+        except (TypeError, ValueError):
+            return page
+    if not durations or max(durations) - min(durations) > 0.25:
+        return page
+    precise = max(durations)
+    if page is not None and abs(precise - page) >= 1:
+        return page
+    return precise
+
 def resolve(url, compact=False):
     if not supported_page(url):
         return {"error": "対応する投稿URLを入力してください。"}
@@ -136,8 +166,8 @@ def resolve(url, compact=False):
                 info = ydl.extract_info(url, download=False)
             result = select_result(info)
             if "url" in result:
-                seconds = info.get("duration")
-                if type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0:
+                seconds = source_duration(info, result)
+                if seconds is not None:
                     result["duration"] = seconds
             return result
     except Exception as exc:

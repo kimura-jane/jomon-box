@@ -101,12 +101,13 @@ enum MediaDownload {
             try await MediaMux.combine(video: staging, audio: track, output: output, expected: expected)
             progress.begin(.finishing)
             try await validate(output, requireVideo: true)
+            if expected == nil { try await MediaMux.verifyDownload(output, expected: nil) }
             return try place(output, title: title ?? "動画", folder: folder, preferredName: preferredName, useTitle: isPost(input))
         }
         progress.begin(.finishing)
         try await validate(staging, requireVideo: isPost(input))
         let name = title ?? final.deletingPathExtension().lastPathComponent
-        if let expected, ext == "mp4" {
+        if isPost(input), ext == "mp4" {
             try await MediaMux.normalizeDownload(staging, expected: expected)
         }
         return try place(staging, title: name, folder: folder, preferredName: preferredName, useTitle: isPost(input))

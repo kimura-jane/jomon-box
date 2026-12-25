@@ -116,16 +116,50 @@ import AVFoundation
         let result = AVURLAsset(url: target)
         let movieLength = try await result.load(.duration)
         precondition(movieLength.seconds > 0.8 && movieLength.seconds < 1.2)
-        let longMovie = CMTime(seconds: 6000, preferredTimescale: 600)
-        let shortMovie = MediaMux.boundedLength(longMovie, expected: 3000)
-        precondition(shortMovie.seconds >= 3000 && shortMovie.seconds < 3001)
-        precondition(MediaMux.boundedLength(longMovie, expected: nil) == longMovie)
-        precondition(MediaMux.boundedLength(longMovie, expected: 5999) == longMovie)
+        func time(_ value: Double) -> CMTime { CMTime(seconds: value, preferredTimescale: 60000) }
+        for (video, audio, expected, target) in [
+            (6000.0, 3000.0, 3000.0, 3000.0),
+            (3000, 6000, 3000, 3000),
+            (3315.245267, 1657.647868, 1657.648, 1657.647868),
+            (2844, 2844, 1422, 1422),
+            (100.5, 100.5, 100.25, 100.25),
+            (1657.622633, 1657.647868, 1658, 1657.647868)
+        ] {
+            let result = try MediaMux.targetLength(video: time(video), audio: time(audio), expected: expected)
+            precondition(abs(result.seconds - target) < 0.0001)
+        }
+        let unknown = try MediaMux.targetLength(video: time(60), audio: time(60), expected: nil)
+        precondition(unknown == time(60))
+        for (video, audio) in [(1500.0, 3000.0), (3000, 1500), (1500, 1500)] {
+            do {
+                _ = try MediaMux.targetLength(video: time(video), audio: time(audio), expected: 3000)
+                fatalError("Truncated source accepted")
+            } catch { precondition((error as NSError).code == 2) }
+        }
+        try await MediaMux.verifyDownload(target, expected: 1)
+        do {
+            try await MediaMux.verifyDownload(remux, expected: 12)
+            fatalError("Short audio masked by full video")
+        } catch { precondition((error as NSError).code == 2) }
         // Exercise real compressed packet reads on a continuous movie longer than 8s.
         let continuous = AVMutableComposition()
         for i in 0..<12 {
             try await continuous.insertTimeRange(CMTimeRange(start: .zero, duration: movieLength), of: result,
                                                  at: CMTimeMultiply(movieLength, multiplier: Int32(i)))
+        }
+        let staged = folder.appendingPathComponent("oversized.mp4")
+        let stageExport = AVAssetExportSession(asset: continuous, presetName: AVAssetExportPresetPassthrough)!
+        stageExport.outputURL = staged
+        stageExport.outputFileType = .mp4
+        await stageExport.export()
+        precondition(stageExport.status == .completed)
+        let split = folder.appendingPathComponent("split.mp4")
+        try await MediaMux.combine(video: staged, audio: staged, output: split, expected: 6.25)
+        try await MediaMux.normalizeDownload(staged, expected: 6.25)
+        for file in [staged, split] {
+            let seconds = try await AVURLAsset(url: file).load(.duration).seconds
+            precondition(abs(seconds - 6.25) < 0.05)
+            try await MediaMux.verifyDownload(file, expected: 6.25)
         }
         let continuousFix = try await MediaMux.correctedPlayback(continuous)
         precondition(continuousFix == nil)

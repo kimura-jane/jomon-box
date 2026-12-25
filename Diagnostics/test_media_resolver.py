@@ -46,6 +46,19 @@ class ResolverTests(unittest.TestCase):
             self.assertIn("（BOT）", resolve(url, compact=True)["error"])
             self.assertEqual(client.extract_info.call_count, 3)
 
+    def test_source_duration(self):
+        from media_resolver import source_duration
+        prefix = "https://media.googlevideo.com/videoplayback?dur="
+        pair = {"url": prefix + "1657.623", "audioURL": prefix + "1657.648"}
+        self.assertEqual(source_duration({"duration": 1658}, pair), 1657.648)
+        self.assertEqual(source_duration({"duration": 1657.6}, pair), 1657.6)
+        self.assertEqual(source_duration({}, pair), 1657.648)
+        self.assertEqual(source_duration({"duration": 120}, pair), 120)
+        self.assertEqual(source_duration({"duration": 1658}, dict(pair, audioURL=prefix+"700")), 1658)
+        for invalid in ("nan", "inf", "-5", "0", "3&dur=2", ""):
+            self.assertIsNone(source_duration({}, {"url": prefix + invalid}))
+        self.assertIsNone(source_duration({}, {"url": "https://example.org/file?dur=5"}))
+
     def test_hosts(self):
         for url in ("https://www.youtube.com/watch?v=example", "https://youtu.be/example", "https://x.com/test/status/1",
                     "https://vm.tiktok.com/example", "https://www.instagram.com/reel/example"):
