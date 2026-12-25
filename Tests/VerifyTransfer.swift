@@ -40,9 +40,26 @@ struct VerifyTransfer {
         // Exercise the real URLSession delegate, not a simulated percentage.
         progress.begin(.media)
         let url = URL(string: "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/Tests/fixtures/sample.mp4")!
-        let (file, response) = try await MediaTransfer.fetch(URLRequest(url: url), progress: progress)
+        var downloaded: URL?
+        let fixture = try Data(contentsOf: URL(fileURLWithPath: "Tests/fixtures/sample.mp4"))
+        for attempt in 1...3 {
+            let (candidate, response) = try await MediaTransfer.fetch(URLRequest(url: url), progress: progress)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            if status == 200 {
+                let bytes = try Data(contentsOf: candidate)
+                precondition(bytes == fixture)
+                downloaded = candidate
+                break
+            }
+            try? FileManager.default.removeItem(at: candidate)
+            guard attempt < 3, [408, 429, 500, 502, 503, 504].contains(status) else {
+                fatalError("Sample transfer failed with HTTP \(status) on attempt \(attempt)")
+            }
+            try await Task.sleep(nanoseconds: UInt64(attempt) * 3_000_000_000)
+            progress.begin(.media)
+        }
+        guard let file = downloaded else { fatalError("No sample downloaded") }
         defer { try? FileManager.default.removeItem(at: file) }
-        precondition((response as? HTTPURLResponse)?.statusCode == 200)
         let size = try FileManager.default.attributesOfItem(atPath: file.path)[.size] as! NSNumber
         let snapshot = progress.snapshot()
         precondition(snapshot.received > 0)
