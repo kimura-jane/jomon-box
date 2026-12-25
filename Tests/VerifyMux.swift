@@ -33,11 +33,38 @@ import AVFoundation
         precondition(writer.status == .completed)
     }
 
+    // Synthetic timing-only boxes, no personal media or file names.
+    static func checkLongLastSample(in folder: URL) throws {
+        func words(_ values: [UInt32]) -> Data {
+            var data = Data()
+            for value in values {
+                withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+            }
+            return data
+        }
+        func box(_ name: String, _ body: Data) -> Data {
+            words([UInt32(body.count + 8)]) + Data(name.utf8) + body
+        }
+        let header = box("tkhd", words([1, 0, 0, 1]))
+        let edit = box("edts", box("elst", words([0, 1, 99457358, 1001, 65536])))
+        let time = box("mdhd", words([0, 0, 0, 30000, 99458359]))
+        let stts = box("stts", words([0, 2, 49678, 1001, 1, 49730681]))
+        let ctts = box("ctts", words([0, 1, 49679, 1001]))
+        let media = box("mdia", time + box("minf", box("stbl", stts + ctts)))
+        let movie = box("moov", box("trak", header + edit + media))
+        let url = folder.appendingPathComponent("timing.mp4")
+        let extended = words([1]) + Data("mdat".utf8) + words([0, 16])
+        try (extended + movie).write(to: url)
+        let actual = MediaMux.mediaLengths(AVURLAsset(url: url))[1] ?? 0
+        precondition(abs(actual - 1657.622633) < 0.00001)
+    }
+
     static func main() async throws {
         let source = URL(fileURLWithPath: "Tests/fixtures/sample.mp4")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        try checkLongLastSample(in: folder)
         let heldURL = folder.appendingPathComponent("held.mp4")
         try await frozenTail(heldURL)
         let held = AVURLAsset(url: heldURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])

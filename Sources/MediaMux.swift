@@ -94,13 +94,18 @@ enum MediaMux {
                 let previous = try field(times, last - 4)
                 guard previous > 0, previous <= scale, delta > scale * 5,
                       delta > previous * 10 else { continue }
-                if ticks > delta + offset { lengths[key] = Double(ticks - offset - delta + previous) / Double(scale) }
+                if ticks > delta + offset {
+                    // With composition offsets the first decode timestamp precedes
+                    // presentation. Keep the final frame's full normal duration.
+                    let priming = try children(table, "ctts").isEmpty ? offset : 0
+                    lengths[key] = Double(ticks - priming - delta + previous) / Double(scale)
+                }
             }
             return lengths
         }
     }
 
-    private static func mediaLengths(_ asset: AVAsset) -> [Int32: Double] {
+    static func mediaLengths(_ asset: AVAsset) -> [Int32: Double] {
         guard let url = (asset as? AVURLAsset)?.url, url.isFileURL,
               let file = try? FileHandle(forReadingFrom: url) else { return [:] }
         defer { try? file.close() }
@@ -149,11 +154,13 @@ enum MediaMux {
     static func normalizeDownload(_ file: URL, expected: Double) async throws {
         let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let duration = try await asset.load(.duration)
-        let bound = boundedLength(duration, expected: expected)
+        let corrected = try? await correctedPlayback(asset, movieDuration: duration)
+        let measured = corrected?.duration ?? duration
+        let bound = boundedLength(measured, expected: expected)
         guard bound < duration else { return }
         let temp = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
         defer { try? FileManager.default.removeItem(at: temp) }
-        try await exportMP4(asset, length: bound, output: temp)
+        try await exportMP4(corrected ?? asset, length: bound, output: temp)
         _ = try FileManager.default.replaceItemAt(file, withItemAt: temp)
     }
 
