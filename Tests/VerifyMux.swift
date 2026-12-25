@@ -73,6 +73,10 @@ import AVFoundation
             _ = try await AudioExport.extract(from: first)
             fatalError("audio-only input accepted")
         } catch is AudioExport.Failure {}
+        let remux = folder.appendingPathComponent("held-with-audio.mp4")
+        try await MediaMux.combine(video: heldURL, audio: first, output: remux)
+        let remuxLength = try await AVURLAsset(url: remux).load(.duration)
+        precondition(abs(remuxLength.seconds - 12) < 0.1)
         let target = folder.appendingPathComponent("out.mp4")
         let audio = folder.appendingPathComponent("audio.m4a")
         let asset = AVURLAsset(url: source)

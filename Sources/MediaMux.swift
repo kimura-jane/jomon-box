@@ -72,19 +72,21 @@ enum MediaMux {
                 guard scale > 0, count > 0 else { continue }
                 // A single, unit-rate edit may extend past the media duration.
                 // Do not collapse intentional repeats, offsets or slow motion.
+                var offset: UInt64 = 0
                 if let edits = try children(track, "edts").first,
                    let list = try children(edits, "elst").first {
                     let wide = try field(list, 0) >> 24 == 1
                     guard try field(list, 4) == 1,
-                          try field(list, wide ? 16 : 12) == 0,
-                          try field(list, wide ? 20 : 12) == 0,
                           try field(list, wide ? 24 : 16) == 65536 else { continue }
+                    if wide, try field(list, 16) != 0 { continue }
+                    offset = try field(list, wide ? 20 : 12)
+                    guard offset <= scale else { continue } // Allow small codec priming offsets.
                 }
                 let wide = try field(timing, 0) >> 24 == 1
                 let ticks = wide ? try (field(timing, 24) << 32) | field(timing, 28) : try field(timing, 16)
-                guard ticks > 0, ticks != UInt64.max, ticks != UInt64(UInt32.max) else { continue }
+                guard ticks > offset, ticks != UInt64.max, ticks != UInt64(UInt32.max) else { continue }
                 let key = Int32(truncatingIfNeeded: id)
-                lengths[key] = Double(ticks) / Double(scale)
+                lengths[key] = Double(ticks - offset) / Double(scale)
                 guard count >= 2 else { continue }
                 let last = 8 * count
                 guard try field(times, last) == 1 else { continue }
@@ -92,7 +94,7 @@ enum MediaMux {
                 let previous = try field(times, last - 4)
                 guard previous > 0, previous <= scale, delta > scale * 5,
                       delta > previous * 10 else { continue }
-                if ticks > delta { lengths[key] = Double(ticks - delta + previous) / Double(scale) }
+                if ticks > delta + offset { lengths[key] = Double(ticks - offset - delta + previous) / Double(scale) }
             }
             return lengths
         }
@@ -103,6 +105,14 @@ enum MediaMux {
               let file = try? FileHandle(forReadingFrom: url) else { return [:] }
         defer { try? file.close() }
         return (try? TimingTable(file: file).mediaLengths()) ?? [:]
+    }
+
+    private static func boundedSamples(_ track: AVAssetTrack, lengths: [Int32: Double]) async throws -> CMTimeRange {
+        let range = try await samples(track)
+        guard let length = lengths[track.trackID], length > 0,
+              range.duration.seconds - length > 2,
+              range.duration.seconds - length >= range.duration.seconds * 0.1 else { return range }
+        return CMTimeRange(start: range.start, duration: CMTime(seconds: length, preferredTimescale: 60000))
     }
 
     static func boundedLength(_ length: CMTime, expected: Double?) -> CMTime {
@@ -126,13 +136,8 @@ enum MediaMux {
         let lengths = mediaLengths(asset)
         var end = CMTime.zero
         for track in tracks {
-            let range = try await samples(track)
-            var finish = range.end
-            if let length = lengths[track.trackID], length > 0,
-               range.duration.seconds - length > 2, range.duration.seconds - length >= range.duration.seconds * 0.1 {
-                finish = CMTimeAdd(range.start, CMTime(seconds: length, preferredTimescale: 60000))
-            }
-            end = CMTimeMaximum(end, finish)
+            let range = try await boundedSamples(track, lengths: lengths)
+            end = CMTimeMaximum(end, range.end)
         }
         guard duration.seconds - end.seconds > 0.25, end.seconds > 0 else { return nil }
         let trimmed = AVMutableComposition()
@@ -161,8 +166,8 @@ enum MediaMux {
               let a = try await sound.loadTracks(withMediaType: .audio).first,
               let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw failure }
-        let vr = try await samples(v)
-        let ar = try await samples(a)
+        let vr = try await boundedSamples(v, lengths: mediaLengths(picture))
+        let ar = try await boundedSamples(a, lengths: mediaLengths(sound))
         let length = boundedLength(CMTimeMaximum(vr.duration, ar.duration), expected: expected)
         try videoTrack.insertTimeRange(vr, of: v, at: .zero)
         try audioTrack.insertTimeRange(ar, of: a, at: .zero)
