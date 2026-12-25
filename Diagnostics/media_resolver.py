@@ -2,6 +2,7 @@
 No cookies, credentials, DRM decryption, remote JS scripts or subprocesses.
 """
 import json
+import re
 from urllib.parse import urlsplit
 
 HOSTS = ("youtube.com", "youtu.be", "x.com", "twitter.com", "tiktok.com", "instagram.com")
@@ -78,6 +79,39 @@ def select_result(info):
     headers = safe_headers(info)
     return {"url": info["url"], "headers": headers, "chunk": chunk_size(info), "title": str(info.get("title") or "動画")[:120]}
 
+def failure_message(error, needs_js):
+    # Never include a server response, video ID, or signed URL in the UI.
+    text = re.sub(r'https?://\S+|\[youtube\]\s+[\w-]{11}:', '', str(error), flags=re.I).lower()
+    if "not a bot" in text or "unusual traffic" in text:
+        return "配信元が本人確認を求めています（BOT）。"
+    if "confirm your age" in text or "age-restricted" in text:
+        return "年齢確認が必要な動画です（AGE）。"
+    if "private video" in text or "video is private" in text:
+        return "非公開の動画です（PRIVATE）。"
+    if "members-only" in text or "members only" in text or "join this channel" in text:
+        return "メンバー限定の動画です（MEMBERS）。"
+    if "in your country" in text or "geo-restricted" in text or "not available in your region" in text:
+        return "視聴地域に制限があります（REGION）。"
+    http = re.search(r'\bhttp(?: error| status)?[: ]+([45]\d\d)\b', text)
+    if http:
+        code = http.group(1)
+        reason = {"401": "配信元の認証が必要です", "403": "配信元が動画情報の取得を拒否しました",
+                  "429": "配信元のリクエスト上限です。時間をおいてください"}.get(code, "配信元からエラーが返されました")
+        return f"{reason}（{code}）。"
+    if any(s in text for s in ("sign in", "login", "authentication", "log in")):
+        return "配信元でログインが必要です。ブラウザのログイン情報は使用しません（LOGIN）。"
+    if "video unavailable" in text or "video has been removed" in text:
+        return "配信元で動画を利用できません（UNAVAILABLE）。"
+    if "certificate" in text or "ssl" in text:
+        return "HTTPS証明書を確認できませんでした（TLS）。"
+    if isinstance(error, TimeoutError) or "timed out" in text or "timeout" in text:
+        return "動画情報の取得がタイムアウトしました（TIMEOUT）。"
+    if any(s in text for s in ("javascript", "challenge", "signature")) or (needs_js and "format" in text):
+        return "サイトのJavaScript処理に対応できませんでした（JS）。"
+    if "format" in text:
+        return "対応する映像・音声の組み合わせがありません（FORMAT）。"
+    return "動画情報を取得できませんでした（INFO）。"
+
 def resolve(url, compact=False):
     if not supported_page(url):
         return {"error": "対応する投稿URLを入力してください。"}
@@ -91,19 +125,17 @@ def resolve(url, compact=False):
             "nocheckcertificate": False, "js_runtimes": {}, "remote_components": set(),
             "allow_unplayable_formats": False,
         }) as ydl:
-            return select_result(ydl.extract_info(url, download=False))
+            try:
+                info = ydl.extract_info(url, download=False)
+            except Exception as exc:
+                # Retry a transient network timeout once, never an access denial.
+                if "（TIMEOUT）" not in failure_message(exc, logger.needs_js):
+                    raise
+                logger.needs_js = False
+                info = ydl.extract_info(url, download=False)
+            return select_result(info)
     except Exception as exc:
-        # Do not expose temporary signed URLs, tokens, or raw server responses.
-        message = str(exc).lower()
-        if any(s in message for s in ("sign in", "login", "private", "authentication", "403", "401", "geo")):
-            return {"error": "公開・保存が許可された動画を使用してください。アクセスが制限されています。"}
-        if any(s in message for s in ("javascript", "challenge", "signature")) or (logger.needs_js and "format" in message):
-            return {"error": "サイトのJavaScript処理に対応できませんでした（JS）。"}
-        if "format" in message:
-            return {"error": "対応するMP4または映像・音声の組み合わせがありません（形式）。"}
-        if "certificate" in message or "ssl" in message:
-            return {"error": "HTTPS証明書を確認できませんでした。"}
-        return {"error": "動画情報を取得できませんでした。URL・通信・サイトの対応状況を確認してください。"}
+        return {"error": failure_message(exc, logger.needs_js)}
 
 def resolve_json(url):
     return json.dumps(resolve(url), ensure_ascii=False)

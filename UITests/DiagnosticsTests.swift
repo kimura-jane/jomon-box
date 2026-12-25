@@ -322,7 +322,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertNil(json["bridge_error"], raw)
         XCTAssertEqual(json["platform"] as? String, "ios", raw)
         XCTAssertTrue((json["python"] as? String ?? "").hasPrefix("3.14."), raw)
-        XCTAssertEqual(json["yt_dlp"] as? String, "2026.11.23", raw)
+        XCTAssertEqual(json["yt_dlp"] as? String, "2026.12.12", raw)
         XCTAssertEqual(json["initialized"] as? Bool, true, raw)
         XCTAssertEqual(json["ssl"] as? Bool, true, raw)
         XCTAssertEqual(json["ssl_context"] as? Bool, true, raw)

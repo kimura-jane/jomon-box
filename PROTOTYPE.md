@@ -7,7 +7,7 @@ Free, no ads, no accounts, no paid services, and no external processing server. 
 - YouTube, X, TikTok and Instagram post URLs attempt normal yt-dlp extraction; only HTTPS, combined video/audio MP4 is selected. No FFmpeg, separate-stream merging, external JavaScript runtime, remote challenge scripts, cookies or credentials. Site access can still fail; YouTube is a priority but not verified.
 - Local movie/audio file import, including media exported via official tools (such as YouTube Studio).
 - Playback, saved media list, permission confirmation, loading state and error messages.
-- Embedded BeeWare Python 3.14.10 (3.14-b14), yt-dlp 2026.11.23, and certifi pinned by SHA-256. Python CA verification remains enabled. Diagnostic checks Python, yt-dlp, CA loading and an independent JavaScriptCore fixed local script. EJS remains unconnected.
+- Embedded BeeWare Python 3.14.10 (3.14-b14), yt-dlp 2026.12.12, and certifi pinned by SHA-256. Python CA verification remains enabled. Diagnostic checks Python, yt-dlp, CA loading and an independent JavaScriptCore fixed local script. EJS remains unconnected.
 - No signing or distribution changes. No audio extraction, playlists, share extension or background playback yet.
 
 ## Build and verification

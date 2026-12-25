@@ -8,6 +8,42 @@ def sample(**changes):
     return data
 
 class ResolverTests(unittest.TestCase):
+    def test_failure_reasons(self):
+        from media_resolver import failure_message
+        for message, code in [
+            ("ERROR: [youtube] test: Sign in to confirm you’re not a bot. Use cookies for authentication", "BOT"),
+            ("Sign in to confirm your age", "AGE"),
+            ("Private video. Sign in", "PRIVATE"),
+            ("not available in your country", "REGION"),
+            ("HTTP Error 403: Forbidden", "403"),
+            ("HTTP Error 401: Unauthorized", "401"),
+            ("HTTP Error 429: Too Many Requests", "429"),
+            ("HTTP Error 503: Service Unavailable", "503"),
+            ("Sign in to watch", "LOGIN"),
+            ("[youtube] Geo401403ab: Requested format is not available", "FORMAT"),
+            ("[youtube] abc: Read timed out", "TIMEOUT"),
+            ("[youtube] abc: This video has been removed", "UNAVAILABLE"),
+        ]:
+            with self.subTest(message=message):
+                result = failure_message(message + " https://example.org/?secret=hidden", False)
+                self.assertIn("（" + code + "）", result)
+                self.assertNotIn("hidden", result)
+        self.assertIn("（JS）", failure_message("Requested format is not available", True))
+
+    def test_mobile_resolver(self):
+        import sys
+        from unittest.mock import MagicMock, patch
+        engine = MagicMock()
+        client = engine.YoutubeDL.return_value.__enter__.return_value
+        client.extract_info.side_effect = [TimeoutError("Read timed out"), sample(),
+                                           Exception("Sign in to confirm you're not a bot")]
+        with patch.dict(sys.modules, {"yt_dlp": engine}):
+            url = "https://m.youtube.com/watch?v=abcdefghijk"
+            self.assertEqual(resolve(url)["url"], sample()["url"])
+            self.assertEqual(client.extract_info.call_count, 2)
+            self.assertIn("（BOT）", resolve(url, compact=True)["error"])
+            self.assertEqual(client.extract_info.call_count, 3)
+
     def test_hosts(self):
         for url in ("https://www.youtube.com/watch?v=example", "https://youtu.be/example", "https://x.com/test/status/1",
                     "https://vm.tiktok.com/example", "https://www.instagram.com/reel/example"):
@@ -58,6 +94,8 @@ class ResolverTests(unittest.TestCase):
         sys.path.insert(0, str(vendor))
         self.addCleanup(sys.path.pop, 0)
         from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.youtube import YoutubeIE
+        self.assertEqual(YoutubeIE.extract_id("https://m.youtube.com/watch?v=abcdefghijk&pp=ugUEEgJqYQ%3D%3D"), "abcdefghijk")
         from media_resolver import FORMAT, FAST_FORMAT
         audio = sample(format_id="a", ext="m4a", vcodec="none", abr=128)
         low = sample(format_id="360", height=360, acodec="none", filesize=20000000)
