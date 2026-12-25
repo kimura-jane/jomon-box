@@ -54,11 +54,11 @@ enum MediaMux {
             return try word(box.lowerBound + index)
         }
 
-        func heldTails() throws -> [Int32: Double] {
+        func mediaLengths() throws -> [Int32: Double] {
             let root = UInt64(0)..<(try file.seekToEnd())
             guard let movie = try children(root, "moov").first,
                   try children(movie, "mvex").isEmpty else { return [:] }
-            var tails: [Int32: Double] = [:]
+            var lengths: [Int32: Double] = [:]
             for track in try children(movie, "trak") {
                 guard let header = try children(track, "tkhd").first,
                       let media = try children(track, "mdia").first,
@@ -69,24 +69,40 @@ enum MediaMux {
                 let id = try field(header, field(header, 0) >> 24 == 1 ? 20 : 12)
                 let scale = try field(timing, field(timing, 0) >> 24 == 1 ? 20 : 12)
                 let count = try field(times, 4)
-                guard scale > 0, count >= 2 else { continue }
+                guard scale > 0, count > 0 else { continue }
+                // A single, unit-rate edit may extend past the media duration.
+                // Do not collapse intentional repeats, offsets or slow motion.
+                if let edits = try children(track, "edts").first,
+                   let list = try children(edits, "elst").first {
+                    let wide = try field(list, 0) >> 24 == 1
+                    guard try field(list, 4) == 1,
+                          try field(list, wide ? 16 : 12) == 0,
+                          try field(list, wide ? 20 : 12) == 0,
+                          try field(list, wide ? 24 : 16) == 65536 else { continue }
+                }
+                let wide = try field(timing, 0) >> 24 == 1
+                let ticks = wide ? try (field(timing, 24) << 32) | field(timing, 28) : try field(timing, 16)
+                guard ticks > 0, ticks != UInt64.max, ticks != UInt64(UInt32.max) else { continue }
+                let key = Int32(truncatingIfNeeded: id)
+                lengths[key] = Double(ticks) / Double(scale)
+                guard count >= 2 else { continue }
                 let last = 8 * count
                 guard try field(times, last) == 1 else { continue }
                 let delta = try field(times, last + 4)
                 let previous = try field(times, last - 4)
                 guard previous > 0, previous <= scale, delta > scale * 5,
                       delta > previous * 10 else { continue }
-                tails[Int32(truncatingIfNeeded: id)] = Double(delta - previous) / Double(scale)
+                if ticks > delta { lengths[key] = Double(ticks - delta + previous) / Double(scale) }
             }
-            return tails
+            return lengths
         }
     }
 
-    private static func heldTails(_ asset: AVAsset) -> [Int32: Double] {
+    private static func mediaLengths(_ asset: AVAsset) -> [Int32: Double] {
         guard let url = (asset as? AVURLAsset)?.url, url.isFileURL,
               let file = try? FileHandle(forReadingFrom: url) else { return [:] }
         defer { try? file.close() }
-        return (try? TimingTable(file: file).heldTails()) ?? [:]
+        return (try? TimingTable(file: file).mediaLengths()) ?? [:]
     }
 
     static func boundedLength(_ length: CMTime, expected: Double?) -> CMTime {
@@ -107,14 +123,14 @@ enum MediaMux {
         guard duration.isNumeric else { return nil }
         let tracks = try await asset.load(.tracks).filter { $0.mediaType == .video || $0.mediaType == .audio }
         guard tracks.contains(where: { $0.mediaType == .video }) else { return nil }
-        let tails = heldTails(asset)
+        let lengths = mediaLengths(asset)
         var end = CMTime.zero
         for track in tracks {
             let range = try await samples(track)
             var finish = range.end
-            if let tail = tails[track.trackID], tail < range.duration.seconds,
-               tail >= range.duration.seconds * 0.1 {
-                finish = CMTimeSubtract(range.end, CMTime(seconds: tail, preferredTimescale: 60000))
+            if let length = lengths[track.trackID], length > 0,
+               range.duration.seconds - length > 2, range.duration.seconds - length >= range.duration.seconds * 0.1 {
+                finish = CMTimeAdd(range.start, CMTime(seconds: length, preferredTimescale: 60000))
             }
             end = CMTimeMaximum(end, finish)
         }
