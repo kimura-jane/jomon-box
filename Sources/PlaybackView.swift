@@ -172,9 +172,11 @@ struct PlaybackView: View {
             player.defaultRate = Float(value)
             if player.rate > 0 { player.rate = Float(value) }
         }
-        .onReceive(player.publisher(for: \.timeControlStatus).removeDuplicates()) { state in
-            if state == .playing, player.currentItem != nil {
-                UserDefaults.standard.set(true, forKey: VideoOptions.playedKey(file))
+        .onReceive(player.publisher(for: \.timeControlStatus, options: [.new]).receive(on: DispatchQueue.main)) { state in
+            guard state == .playing, player.currentItem != nil else { return }
+            let key = VideoOptions.playedKey(file)
+            if !UserDefaults.standard.bool(forKey: key) {
+                UserDefaults.standard.set(true, forKey: key)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { note in
