@@ -260,6 +260,73 @@ final class DiagnosticsTests: XCTestCase {
         app.buttons["名前（昇順）"].tap()
     }
 
+    func testFailedDownloadReopensOriginalSource() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["設定"].tap()
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        let wasOn = wifi.value as? String == "オン"
+        if wasOn { wifi.tap() }
+        let host = "retry-" + UUID().uuidString.lowercased() + ".invalid"
+        enterAddress(app, "https://" + host + "/sample.mp4")
+        XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
+        app.buttons["saveMedia"].tap()
+        XCTAssertTrue(app.staticTexts["saveStatus"].waitForExistence(timeout: 10))
+        app.buttons["保存履歴"].tap()
+        XCTAssertTrue(app.staticTexts[host].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["失敗"].firstMatch.exists)
+        app.buttons["retryDownload"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["sourceHost"].waitForExistence(timeout: 10))
+        XCTAssertEqual(app.staticTexts["sourceHost"].label, host)
+        confirmPermission(app)
+        app.buttons["キャンセル"].tap()
+        if wasOn {
+            app.tabBars.buttons["設定"].tap()
+            wifi.tap()
+        }
+    }
+
+    func testRetryHistoryAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"
+        app.launch()
+        app.tabBars.buttons["設定"].tap()
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        let wasOff = wifi.value as? String == "オフ"
+        if wasOff { wifi.tap() }
+        openSample(app)
+        let name = "Retry-" + String(UUID().uuidString.prefix(8))
+        let field = app.textFields["ファイル名（自動）"]
+        field.tap()
+        field.typeText(name + "\n")
+        for attempt in 0...1 {
+            if attempt == 1 {
+                app.terminate()
+                app.launch()
+                app.tabBars.buttons["ブラウザ"].tap()
+                app.buttons["保存履歴"].tap()
+                let retry = app.buttons["retryDownload"].firstMatch
+                XCTAssertTrue(retry.waitForExistence(timeout: 10))
+                retry.tap()
+                XCTAssertTrue(field.waitForExistence(timeout: 10))
+                XCTAssertEqual(field.value as? String, name)
+                confirmPermission(app)
+            }
+            app.buttons["saveMedia"].tap()
+            let cancel = app.buttons["待機を取り消す"]
+            XCTAssertTrue(cancel.waitForExistence(timeout: 15))
+            cancel.tap()
+            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "ダウンロードを取り消しました"), object: app.staticTexts["saveStatus"])
+            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed)
+        }
+        if wasOff {
+            app.tabBars.buttons["設定"].tap()
+            wifi.tap()
+        }
+    }
+
     func testDeleteWhileAnotherDownloadWaitsForWiFi() throws {
         let app = XCUIApplication()
         app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"

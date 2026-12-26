@@ -10,6 +10,16 @@ struct DownloadRecord: Identifiable, Codable {
     let result: String
     let date: Date
     var timing: String? = nil
+    // Older records did not retain the original request.
+    var request: Request? = nil
+    var failure: String? = nil
+
+    struct Request: Codable {
+        let source: URL
+        let name: String
+        let folder: String
+        var compact: Bool
+    }
 }
 
 @MainActor final class MediaLibrary: ObservableObject {
@@ -22,6 +32,7 @@ struct DownloadRecord: Identifiable, Codable {
         let folder: String
         let compact: Bool
         let wifiOnly: Bool
+        let pageTitle: String
         let progress = DownloadProgress()
         var label: String { name.isEmpty ? (url.lastPathComponent.isEmpty ? url.host ?? "動画・音声" : url.lastPathComponent) : name }
     }
@@ -121,8 +132,18 @@ struct DownloadRecord: Identifiable, Codable {
 
     func report(_ message: String) { status = message }
 
-    private func record(_ name: String, _ result: String, timing: String) {
-        history.insert(DownloadRecord(name: name, result: result, date: Date(), timing: timing), at: 0)
+    func isQueued(_ source: URL) -> Bool {
+        (active + waiting).contains { $0.url == source }
+    }
+
+    private func record(_ job: Job, _ result: String, savedName: String? = nil, failure: String? = nil) {
+        // Resolve the page again on retry. Never cache the resolver's temporary links.
+        let request = DownloadRecord.Request(source: job.url, name: job.name, folder: job.folder, compact: job.compact)
+        let title = job.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = title.isEmpty ? (job.url.host ?? "動画・音声") : String(title.prefix(250))
+        let name = savedName ?? (job.name.isEmpty ? fallback : job.name)
+        history.insert(DownloadRecord(name: name, result: result, date: Date(),
+                                      timing: job.progress.summary(), request: request, failure: failure), at: 0)
         history = Array(history.prefix(100))
         persistHistory()
     }
@@ -136,14 +157,14 @@ struct DownloadRecord: Identifiable, Codable {
         persistHistory()
     }
 
-    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool) {
+    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool, pageTitle: String = "") {
         guard !localOperation, confirmed else { return }
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
             status = "HTTPSのURLを入力してください。"
             return
         }
         if active.isEmpty { failures = 0 }
-        let job = Job(url: url, name: name, folder: folder, compact: compact, wifiOnly: wifiOnly)
+        let job = Job(url: url, name: name, folder: folder, compact: compact, wifiOnly: wifiOnly, pageTitle: pageTitle)
         if let next = queue.enqueue(job) { start(next) }
     }
 
@@ -176,10 +197,10 @@ struct DownloadRecord: Identifiable, Codable {
             let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
             refresh()
             status = "保存完了"
-            record(saved.lastPathComponent, "完了", timing: progress.summary())
+            record(job, "完了", savedName: saved.lastPathComponent)
         } catch is CancellationError {
             status = "ダウンロードを取り消しました"
-            record(job.label, "取消", timing: progress.summary())
+            record(job, "取消")
         } catch {
             if job.wifiOnly && !wifiAvailable {
                 status = "Wi-Fi接続が切れました。再度お試しください。"
@@ -189,7 +210,8 @@ struct DownloadRecord: Identifiable, Codable {
                 status = error.localizedDescription
             }
             failures += 1
-            record(job.name.isEmpty ? "動画・音声" : job.name, "失敗", timing: progress.summary())
+            let reason = status.replacingOccurrences(of: #"(?i)https?://[^\s]+"#, with: "（URL省略）", options: .regularExpression)
+            record(job, "失敗", failure: String(reason.prefix(300)))
         }
     }
 
