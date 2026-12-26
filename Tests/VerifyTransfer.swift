@@ -118,6 +118,64 @@ struct VerifyTransfer {
             }
             return try fixture(original.subdata(in: Int(offset)..<Int(end)), 206, "bytes \(offset)-\(end-1)/11")
         }
+        // Fail only the second range. Reuse the validated first range and keep Wi-Fi policy.
+        let retryProgress = DownloadProgress()
+        var offsets = [Int64]()
+        let wifi = MediaTransfer.applyingNetworkPolicy(request, wifiOnly: true)
+        let resumed = try await MediaParts.download(wifi, chunk: 4, progress: retryProgress) { req, tracker, offset, total in
+            precondition(!req.allowsCellularAccess)
+            offsets.append(offset)
+            if offsets.count == 2 { throw URLError(.networkConnectionLost) }
+            return try await fetch(req, tracker, offset, total)
+        }
+        let resumedBytes = try Data(contentsOf: resumed.0)
+        try fm.removeItem(at: resumed.0)
+        precondition(offsets == [0, 4, 4, 8] && resumedBytes == original)
+        precondition(retryProgress.retries.events == [.disconnected])
+
+        let exhausted = DownloadProgress()
+        var attempts = 0
+        do {
+            _ = try await MediaParts.download(request, chunk: nil, progress: exhausted) { _,_,_,_ in
+                attempts += 1
+                throw URLError(.timedOut)
+            }
+            fatalError("unbounded retry")
+        } catch let error as URLError {
+            precondition(error.code == .timedOut && attempts == 4)
+            precondition(exhausted.retries.events == [.timeout, .timeout, .timeout])
+        }
+        for status in [401, 403, 429, 404] {
+            let blocked = DownloadProgress()
+            var path: URL?
+            do {
+                _ = try await MediaParts.download(request, chunk: nil, progress: blocked) { _,_,_,_ in
+                    let part = try fixture(Data(), status, "")
+                    path = part.0
+                    return part
+                }
+                fatalError("HTTP error accepted")
+            } catch let error as TransferHTTPError {
+                let issue = SaveIssue.classify(error, phase: .media)
+                precondition(issue == (status == 429 ? .limited : status == 404 ? .invalidResponse : .denied))
+                precondition(blocked.retries.events.isEmpty && !fm.fileExists(atPath: path!.path))
+            }
+        }
+        let both = DownloadProgress()
+        let pair = try await MediaParts.receive(request, audio: request, chunk: nil, audioChunk: nil,
+                                               progress: both) { _, tracker, _, _ in
+            if tracker.retries.reserve(.server) != nil {
+                return try fixture(original, 200, "")
+            }
+            throw URLError(.timedOut)
+        }
+        try fm.removeItem(at: pair.0.0)
+        try fm.removeItem(at: pair.1!.0)
+        precondition(both.retries.events.count == 2)
+        precondition(both.retries.reserve(.timeout) == 3 && both.retries.reserve(.timeout) == nil)
+        precondition(SaveIssue.classify(NSError(domain: "JomonBox.Media", code: 2), phase: .merging) == .duration)
+        precondition(SaveIssue.classify(CocoaError(.fileWriteOutOfSpace), phase: .finishing) == .space)
+        print("Verified retry limits, shared budget, range recovery, Wi-Fi and permanent errors")
         let (video, audio) = try await MediaParts.receive(request, audio: request, chunk: 4, audioChunk: 4,
                                                          progress: progress, fetch: fetch)
         for file in [video.0, audio!.0] {

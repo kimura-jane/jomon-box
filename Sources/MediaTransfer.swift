@@ -25,9 +25,91 @@ struct DownloadQueue<Item: Identifiable> {
 }
 
 
+enum SaveIssue: String, Codable, CaseIterable {
+    case info = "E101", javascript = "E102", format = "E103"
+    case timeout = "E201", disconnected = "E202", denied = "E203", limited = "E204"
+    case server = "E205", invalidResponse = "E206", network = "E207"
+    case merge = "E301", duration = "E302", validation = "E303"
+    case space = "E401", write = "E402"
+
+    static func classify(_ error: Error, phase: DownloadProgress.Phase) -> SaveIssue {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileWriteOutOfSpace.rawValue ||
+           ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return .space }
+        if let http = error as? TransferHTTPError {
+            switch http.status {
+            case 401, 403: return .denied
+            case 429: return .limited
+            case 408, 504: return .timeout
+            case 500...599: return .server
+            default: return .invalidResponse
+            }
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut: return .timeout
+            case .networkConnectionLost, .notConnectedToInternet, .dataNotAllowed: return .disconnected
+            case .cannotWriteToFile, .cannotCreateFile, .cannotMoveFile: return .write
+            case .badServerResponse: return .invalidResponse
+            default: return .network
+            }
+        }
+        if ns.domain == "JomonBox.Media" { return ns.code == 2 ? .duration : .merge }
+        if ns.domain == NSCocoaErrorDomain || ns.domain == NSPOSIXErrorDomain { return .write }
+        switch phase {
+        case .preparing:
+            let reason = error.localizedDescription
+            if reason.contains("（JS）") { return .javascript }
+            if reason.contains("（FORMAT）") { return .format }
+            if reason.contains("（TIMEOUT）") { return .timeout }
+            if reason.contains("（429）") { return .limited }
+            if ["（401）", "（403）", "（LOGIN）"].contains(where: { reason.contains($0) }) { return .denied }
+            return .info
+        case .waitingForWiFi: return .disconnected
+        case .merging: return .merge
+        case .finishing: return .validation
+        default: return .invalidResponse
+        }
+    }
+}
+
+struct TransferHTTPError: LocalizedError {
+    let status: Int
+    var allowRetry = true
+    var errorDescription: String? {
+        switch status {
+        case 401, 403: return "配信元がダウンロードを許可していません。"
+        case 429: return "配信元のリクエスト上限です。時間をおいてください。"
+        default: return "配信元からエラーが返されました（HTTP \(status)）。"
+        }
+    }
+}
+
+// A single three-retry budget for all ranges and both tracks of one save.
+final class TransferRetries: @unchecked Sendable {
+    private let lock = NSLock()
+    private var issues: [SaveIssue] = []
+    var events: [SaveIssue] {
+        lock.lock()
+        defer { lock.unlock() }
+        return issues
+    }
+
+    func reserve(_ issue: SaveIssue) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard issues.count < 3 else { return nil }
+        issues.append(issue)
+        return issues.count
+    }
+}
+
 // The session delegate runs on a serial queue, while SwiftUI reads snapshots
 // on the main actor. Use a lock to avoid racing or queuing UI updates per packet.
 final class DownloadProgress: @unchecked Sendable {
+    let retries: TransferRetries
+    init(retries: TransferRetries = TransferRetries()) { self.retries = retries }
+
     enum Phase: String {
         case waitingForWiFi = "Wi-Fi接続待ち"
         case preparing = "動画情報を取得中"
@@ -299,6 +381,39 @@ enum MediaParts {
         return (start, end, total)
     }
 
+    private static func fetchPart(_ request: URLRequest, _ progress: DownloadProgress,
+                                  _ offset: Int64, _ total: Int64?, _ fetch: Fetch) async throws -> Download {
+        while true {
+            try Task.checkCancellation()
+            do {
+                let item = try await fetch(request, progress, offset, total)
+                if let http = item.1 as? HTTPURLResponse, http.statusCode >= 400,
+                   !(offset == 0 && request.value(forHTTPHeaderField: "Range") != nil &&
+                     [400, 416].contains(http.statusCode)) {
+                    try? FileManager.default.removeItem(at: item.0)
+                    // Respect server-directed delays by leaving those requests to manual retry.
+                    if http.value(forHTTPHeaderField: "Retry-After") != nil {
+                        throw TransferHTTPError(status: http.statusCode, allowRetry: false)
+                    }
+                    throw TransferHTTPError(status: http.statusCode)
+                }
+                return item
+            } catch {
+                try Task.checkCancellation()
+                if let http = error as? TransferHTTPError {
+                    guard http.allowRetry, [408, 500, 502, 503, 504].contains(http.status) else { throw error }
+                } else {
+                    guard let url = error as? URLError,
+                          [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                           .cannotConnectToHost, .dnsLookupFailed].contains(url.code) else { throw error }
+                }
+                guard let attempt = progress.retries.reserve(.classify(error, phase: .media)) else { throw error }
+                progress.update(received: offset, expected: total ?? 0)
+                try await Task.sleep(nanoseconds: UInt64(1 << (attempt - 1)) * 1_000_000_000)
+            }
+        }
+    }
+
     static func download(_ request: URLRequest, chunk: Int64?, progress: DownloadProgress,
                          fetch: Fetch = MediaTransfer.fetch) async throws -> Download {
         defer { progress.endTransfer() }
@@ -319,7 +434,7 @@ enum MediaParts {
                 part.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                 if let validator { part.setValue(validator, forHTTPHeaderField: "If-Range") }
             }
-            let (file, response) = try await fetch(part, progress, offset, total)
+            let (file, response) = try await fetchPart(part, progress, offset, total, fetch)
             var returnFile = false
             defer { if !returnFile { try? fm.removeItem(at: file) } }
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
@@ -371,7 +486,8 @@ enum MediaParts {
             progress.begin(.media)
             return (try await download(request, chunk: chunk, progress: progress, fetch: fetch), nil)
         }
-        let videoProgress = DownloadProgress(), audioProgress = DownloadProgress()
+        let videoProgress = DownloadProgress(retries: progress.retries)
+        let audioProgress = DownloadProgress(retries: progress.retries)
         progress.combine(videoProgress, audioProgress)
         return try await withThrowingTaskGroup(of: (Bool, Download).self) { group in
             group.addTask { (false, try await download(request, chunk: chunk, progress: videoProgress, fetch: fetch)) }

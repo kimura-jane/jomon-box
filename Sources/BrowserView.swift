@@ -593,6 +593,13 @@ struct DownloadHistoryView: View {
     var body: some View {
         NavigationStack {
             List {
+                if !library.history.isEmpty {
+                    NavigationLink {
+                        SaveReportView(report: SaveReport(library.history))
+                    } label: {
+                        Label("保存の診断", systemImage: "chart.bar")
+                    }.accessibilityIdentifier("openSaveReport")
+                }
                 if library.history.isEmpty { Text("保存履歴はありません").foregroundStyle(.secondary) }
                 ForEach(library.history) { record in
                     VStack(alignment: .leading, spacing: 5) {
@@ -602,6 +609,13 @@ struct DownloadHistoryView: View {
                             Text(record.date, style: .date).foregroundStyle(.secondary)
                             Text(record.date, style: .time).foregroundStyle(.secondary)
                         }.font(.caption)
+                        if let issue = record.issue {
+                            Text("\(issue.rawValue)　\(issue.label)").font(.footnote.weight(.medium))
+                        }
+                        if let retries = record.retries, !retries.isEmpty {
+                            Text(record.result == "完了" ? "自動復旧（再試行\(retries.count)回）" : "再試行\(retries.count)回")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if let reason = record.failure {
                             Text(reason).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                         }

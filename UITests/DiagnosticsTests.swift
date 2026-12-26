@@ -56,6 +56,14 @@ final class DiagnosticsTests: XCTestCase {
         if wasOn { wifi.tap() }
         let name = "Copy-" + String(UUID().uuidString.prefix(8))
         for attempt in 0...1 {
+            if attempt == 1 {
+                app.tabBars.buttons["ブラウザ"].tap()
+                app.buttons["保存履歴"].tap()
+                app.navigationBars["保存履歴"].buttons["消去"].tap()
+                app.alerts.firstMatch.buttons["消去"].tap()
+                XCTAssertTrue(app.staticTexts["保存履歴はありません"].waitForExistence(timeout: 10))
+                app.navigationBars["保存履歴"].buttons["閉じる"].tap()
+            }
             openSample(app)
             let field = app.textFields["ファイル名（自動）"]
             field.tap()
@@ -67,6 +75,7 @@ final class DiagnosticsTests: XCTestCase {
             } else {
                 let alert = app.alerts["もう一度ダウンロードしますか？"]
                 XCTAssertTrue(alert.waitForExistence(timeout: 10))
+                XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "同じ動画が保存されています")).firstMatch.exists)
                 alert.buttons["キャンセル"].tap()
                 XCTAssertTrue(save.waitForExistence(timeout: 10))
                 XCTAssertEqual(field.value as? String, name)
@@ -321,13 +330,25 @@ final class DiagnosticsTests: XCTestCase {
         let wasOn = wifi.value as? String == "オン"
         if wasOn { wifi.tap() }
         let host = "retry-" + UUID().uuidString.lowercased() + ".invalid"
-        enterAddress(app, "https://" + host + "/sample.mp4")
+        enterAddress(app, "https://" + host + "/" + host + ".mp4")
         XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
         app.buttons["saveMedia"].tap()
         XCTAssertTrue(app.staticTexts["saveStatus"].waitForExistence(timeout: 10))
         app.buttons["保存履歴"].tap()
         XCTAssertTrue(app.staticTexts[host].waitForExistence(timeout: 60))
         XCTAssertTrue(app.staticTexts["失敗"].firstMatch.exists)
+        app.buttons["openSaveReport"].tap()
+        let report = app.staticTexts["saveReport"]
+        XCTAssertTrue(report.waitForExistence(timeout: 10))
+        XCTAssertFalse(report.label.contains(host))
+        XCTAssertFalse(report.label.contains("https://"))
+        XCTAssertTrue(report.label.contains("最終失敗"))
+        let copy = app.buttons["copySaveReport"]
+        XCTAssertTrue(copy.waitForExistence(timeout: 10))
+        copy.tap()
+        XCTAssertEqual(copy.label, "コピーしました")
+        app.navigationBars["保存の診断"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["retryDownload"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["retryDownload"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["sourceHost"].waitForExistence(timeout: 10))
         XCTAssertEqual(app.staticTexts["sourceHost"].label, host)

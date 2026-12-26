@@ -13,6 +13,8 @@ struct DownloadRecord: Identifiable, Codable {
     // Older records did not retain the original request.
     var request: Request? = nil
     var failure: String? = nil
+    var issue: SaveIssue? = nil
+    var retries: [SaveIssue]? = nil
 
     struct Request: Codable {
         let source: URL
@@ -139,13 +141,17 @@ struct DownloadRecord: Identifiable, Codable {
 
     func duplicateWarning(source: URL, name: String, pageTitle: String) -> String? {
         let key = MediaDownload.videoKey(source)
+        let digest = SaveIdentity.digest(source)
+        if let match = files.first(where: { SaveIdentity.read($0) == digest }) {
+            return "同じ動画が保存されています。\n\(match.lastPathComponent)"
+        }
         // A deleted file must not trigger an alert just because its history remains.
         let savedNames = Set(history.compactMap { record -> String? in
             guard record.result == "完了", let request = record.request,
                   MediaDownload.videoKey(request.source) == key else { return nil }
             return record.name
         })
-        if let match = files.first(where: { savedNames.contains($0.lastPathComponent) }) {
+        if let match = files.first(where: { savedNames.contains($0.lastPathComponent) && SaveIdentity.read($0) == nil }) {
             return "同じURLまたは動画IDの保存履歴と一致するファイルがあります。\n\(match.lastPathComponent)"
         }
         var candidates = Set<String>()
@@ -170,14 +176,15 @@ struct DownloadRecord: Identifiable, Codable {
         return nil
     }
 
-    private func record(_ job: Job, _ result: String, savedName: String? = nil, failure: String? = nil) {
+    private func record(_ job: Job, _ result: String, savedName: String? = nil, failure: String? = nil, issue: SaveIssue? = nil) {
         // Resolve the page again on retry. Never cache the resolver's temporary links.
         let request = DownloadRecord.Request(source: job.url, name: job.name, folder: job.folder, compact: job.compact)
         let title = job.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallback = title.isEmpty ? (job.url.host ?? "動画・音声") : String(title.prefix(250))
         let name = savedName ?? (job.name.isEmpty ? fallback : job.name)
         history.insert(DownloadRecord(name: name, result: result, date: Date(),
-                                      timing: job.progress.summary(), request: request, failure: failure), at: 0)
+                                      timing: job.progress.summary(), request: request, failure: failure,
+                                      issue: issue, retries: job.progress.retries.events), at: 0)
         history = Array(history.prefix(100))
         persistHistory()
     }
@@ -195,6 +202,10 @@ struct DownloadRecord: Identifiable, Codable {
         guard !localOperation, confirmed else { return }
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
             status = "HTTPSのURLを入力してください。"
+            return
+        }
+        guard !isQueued(url) else {
+            status = "この動画はダウンロード中または待機中です。"
             return
         }
         if active.isEmpty { failures = 0 }
@@ -228,7 +239,14 @@ struct DownloadRecord: Identifiable, Codable {
                 }
             }
             try Task.checkCancellation()
-            let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
+            guard let destination = try? directory(job.folder) else {
+                status = "E402　保存先フォルダが見つかりません。"
+                failures += 1
+                record(job, "失敗", failure: status, issue: .write)
+                return
+            }
+            let saved = try await MediaDownload.save(input: job.url, folder: destination, preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
+            SaveIdentity.write(job.url, to: saved)
             refresh()
             status = "保存完了"
             record(job, "完了", savedName: saved.lastPathComponent)
@@ -236,7 +254,10 @@ struct DownloadRecord: Identifiable, Codable {
             status = "ダウンロードを取り消しました"
             record(job, "取消")
         } catch {
-            if job.wifiOnly && !wifiAvailable {
+            let issue = SaveIssue.classify(error, phase: progress.snapshot().phase)
+            if issue == .space {
+                status = "空き容量が不足しています。容量を確保してから再度お試しください。"
+            } else if job.wifiOnly && !wifiAvailable && issue == .disconnected {
                 status = "Wi-Fi接続が切れました。再度お試しください。"
             } else if (error as? URLError)?.code == .timedOut {
                 status = "通信がタイムアウトしました。もう一度お試しください。"
@@ -245,7 +266,8 @@ struct DownloadRecord: Identifiable, Codable {
             }
             failures += 1
             let reason = status.replacingOccurrences(of: #"(?i)https?://[^\s]+"#, with: "（URL省略）", options: .regularExpression)
-            record(job, "失敗", failure: String(reason.prefix(300)))
+            record(job, "失敗", failure: String(reason.prefix(300)), issue: issue)
+            status = "\(issue.rawValue)　\(status)"
         }
     }
 
