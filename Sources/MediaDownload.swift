@@ -135,26 +135,50 @@ enum MediaDownload {
         }
     }
 
+    static func stem(_ value: String, explicit: Bool) -> String {
+        let raw = value as NSString
+        return MediaFilename.clean(explicit && extensions.contains(raw.pathExtension.lowercased())
+                                   ? raw.deletingPathExtension : value)
+    }
+
+    // Only collapse alternate URLs when the provider supplies a video ID.
+    static func videoKey(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        let parts = url.path.split(separator: "/")
+        var id: String?
+        if host == "youtu.be" {
+            id = parts.first.map { String($0) }
+        } else if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            if parts.first == "watch" {
+                id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "v" }?.value
+            } else if parts.count >= 2, ["shorts", "live", "embed"].contains(String(parts[0])) {
+                id = String(parts[1])
+            }
+        }
+        if let id, !id.isEmpty { return "youtube:" + id }
+        return url.absoluteString
+    }
+
     private static let placementLock = NSLock()
 
     private static func place(_ file: URL, title: String, folder: URL, preferredName: String = "", useTitle: Bool = false) throws -> URL {
         placementLock.lock()
         defer { placementLock.unlock() }
         let explicit = !preferredName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        var requested = explicit ? preferredName : title
-        if explicit, extensions.contains((requested as NSString).pathExtension.lowercased()) {
-            requested = (requested as NSString).deletingPathExtension
+        let name = stem(explicit ? preferredName : title, explicit: explicit)
+        let ext = file.pathExtension
+        let target: URL
+        if explicit || useTitle {
+            var candidate = folder.appendingPathComponent(name).appendingPathExtension(ext)
+            var index = 1
+            while FileManager.default.fileExists(atPath: candidate.path) {
+                candidate = folder.appendingPathComponent("\(index)-\(name)").appendingPathExtension(ext)
+                index += 1
+            }
+            target = candidate
+        } else {
+            target = folder.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8))).appendingPathExtension(ext)
         }
-        let name = MediaFilename.clean(requested)
-        if !explicit && useTitle {
-            let target = MediaFilename.available(name, in: folder, ext: file.pathExtension)
-            try FileManager.default.moveItem(at: file, to: target)
-            return target
-        }
-        let requestedTarget = folder.appendingPathComponent(name).appendingPathExtension(file.pathExtension)
-        // Preserve all existing files, including when a user reuses a filename.
-        let target = explicit && !FileManager.default.fileExists(atPath: requestedTarget.path) ? requestedTarget :
-            folder.appendingPathComponent(name + "-" + String(UUID().uuidString.prefix(8))).appendingPathExtension(file.pathExtension)
         try FileManager.default.moveItem(at: file, to: target)
         return target
     }

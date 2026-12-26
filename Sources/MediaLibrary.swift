@@ -133,7 +133,41 @@ struct DownloadRecord: Identifiable, Codable {
     func report(_ message: String) { status = message }
 
     func isQueued(_ source: URL) -> Bool {
-        (active + waiting).contains { $0.url == source }
+        let key = MediaDownload.videoKey(source)
+        return (active + waiting).contains { MediaDownload.videoKey($0.url) == key }
+    }
+
+    func duplicateWarning(source: URL, name: String, pageTitle: String) -> String? {
+        let key = MediaDownload.videoKey(source)
+        // A deleted file must not trigger an alert just because its history remains.
+        let savedNames = Set(history.compactMap { record -> String? in
+            guard record.result == "完了", let request = record.request,
+                  MediaDownload.videoKey(request.source) == key else { return nil }
+            return record.name
+        })
+        if let match = files.first(where: { savedNames.contains($0.lastPathComponent) }) {
+            return "同じURLまたは動画IDの保存履歴と一致するファイルがあります。\n\(match.lastPathComponent)"
+        }
+        var candidates = Set<String>()
+        if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            candidates.insert(MediaDownload.stem(name, explicit: true).lowercased())
+        }
+        if MediaDownload.isPost(source) {
+            let title = pageTitle.replacingOccurrences(of: #"^\(\d+\)\s+"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+[-–—]\s+YouTube\s*$"#, with: "", options: .regularExpression)
+            if !title.isEmpty && title != "YouTube" { candidates.insert(MediaFilename.clean(title).lowercased()) }
+        } else if !source.lastPathComponent.isEmpty {
+            candidates.insert(MediaFilename.clean(source.deletingPathExtension().lastPathComponent).lowercased())
+        }
+        for file in files {
+            let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+            let base = stem.replacingOccurrences(of: #" \([0-9]+\)$|-[a-f0-9]{8}$"#, with: "", options: .regularExpression)
+            if candidates.contains(stem) || candidates.contains(base) ||
+                candidates.contains(stem.replacingOccurrences(of: #"^[1-9][0-9]*-"#, with: "", options: .regularExpression)) {
+                return "同じタイトルまたはファイル名の候補があります。\n\(file.lastPathComponent)"
+            }
+        }
+        return nil
     }
 
     private func record(_ job: Job, _ result: String, savedName: String? = nil, failure: String? = nil) {

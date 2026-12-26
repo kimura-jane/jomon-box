@@ -39,6 +39,56 @@ final class DiagnosticsTests: XCTestCase {
         enterAddress(app, "https://cdn.jsdelivr.net/gh/kimura-jane/jomon-box@8f24ca125e782bee83079834ca44577d90a91766/Tests/fixtures/sample.mp4")
         XCTAssertTrue(app.buttons["saveMedia"].waitForExistence(timeout: 10))
     }
+    private func acceptExistingSampleIfNeeded(_ app: XCUIApplication) {
+        let alert = app.alerts["もう一度ダウンロードしますか？"]
+        if alert.waitForExistence(timeout: 2) {
+            alert.buttons["別ファイルとして保存"].tap()
+        }
+    }
+
+    func testSavingDuplicateCanCancelOrKeepBoth() throws {
+        let app = XCUIApplication()
+        app.launch()
+        app.tabBars.buttons["設定"].tap()
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        let wasOn = wifi.value as? String == "オン"
+        if wasOn { wifi.tap() }
+        let name = "Copy-" + String(UUID().uuidString.prefix(8))
+        for attempt in 0...1 {
+            openSample(app)
+            let field = app.textFields["ファイル名（自動）"]
+            field.tap()
+            field.typeText(name + "\n")
+            let save = app.buttons["saveMedia"]
+            save.tap()
+            if attempt == 0 {
+                acceptExistingSampleIfNeeded(app)
+            } else {
+                let alert = app.alerts["もう一度ダウンロードしますか？"]
+                XCTAssertTrue(alert.waitForExistence(timeout: 10))
+                alert.buttons["キャンセル"].tap()
+                XCTAssertTrue(save.waitForExistence(timeout: 10))
+                XCTAssertEqual(field.value as? String, name)
+                save.tap()
+                XCTAssertTrue(alert.waitForExistence(timeout: 10))
+                alert.buttons["別ファイルとして保存"].tap()
+            }
+            let status = app.staticTexts["saveStatus"]
+            let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed)
+            app.tabBars.buttons["ファイル"].tap()
+            XCTAssertTrue(app.buttons["mediaFile-" + name + ".mp4"].waitForExistence(timeout: 10))
+            if attempt == 1 {
+                XCTAssertTrue(app.buttons["mediaFile-1-" + name + ".mp4"].waitForExistence(timeout: 10))
+            }
+        }
+        if wasOn {
+            app.tabBars.buttons["設定"].tap()
+            wifi.tap()
+        }
+    }
+
     func testSaveRequiresPermissionAndValidURL() throws {
         let app = XCUIApplication()
         app.launch()
@@ -60,6 +110,7 @@ final class DiagnosticsTests: XCTestCase {
         let save = app.buttons["saveMedia"]
         XCTAssertTrue(save.isEnabled)
         save.tap()
+        acceptExistingSampleIfNeeded(app)
         let status = app.staticTexts["saveStatus"]
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed, status.exists ? status.label : "No status")
@@ -203,6 +254,7 @@ final class DiagnosticsTests: XCTestCase {
         app.alerts.buttons["作成"].tap()
         confirmPermission(app)
         app.buttons["saveMedia"].tap()
+        acceptExistingSampleIfNeeded(app)
         let status = app.staticTexts["saveStatus"]
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 90), .completed)
@@ -315,6 +367,7 @@ final class DiagnosticsTests: XCTestCase {
                 confirmPermission(app)
             }
             app.buttons["saveMedia"].tap()
+            acceptExistingSampleIfNeeded(app)
             let cancel = app.buttons["待機を取り消す"]
             XCTAssertTrue(cancel.waitForExistence(timeout: 15))
             cancel.tap()
@@ -341,6 +394,7 @@ final class DiagnosticsTests: XCTestCase {
         let name = "Busy-" + String(UUID().uuidString.prefix(8))
         filename.typeText(name + "\n")
         app.buttons["saveMedia"].tap()
+        acceptExistingSampleIfNeeded(app)
         let status = app.staticTexts["saveStatus"]
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed)
@@ -350,6 +404,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(wifi.value as? String, "オン")
         openSample(app)
         app.buttons["saveMedia"].tap()
+        acceptExistingSampleIfNeeded(app)
         let waiting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Wi-Fi接続待ち"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 15), .completed)
         app.tabBars.buttons["ファイル"].tap()

@@ -469,9 +469,21 @@ struct SaveMediaView: View {
         })
     }
 
-    private var duplicateRetry: Bool {
-        guard let retry = draft.retry else { return false }
-        return library.isQueued(retry.source)
+    @State private var duplicateMessage = ""
+    @State private var showingDuplicate = false
+    @State private var submitted = false
+
+    private func submit() {
+        guard !submitted, confirmed, !library.localOperation,
+              let url = URL(string: draft.address) else { return }
+        guard !library.isQueued(url) else {
+            message = "この動画はダウンロード中または待機中です。"
+            return
+        }
+        submitted = true
+        library.save(address: draft.address, name: draft.name, folder: folder, confirmed: confirmed,
+                     compact: quality.wrappedValue, pageTitle: draft.suggestion)
+        dismiss()
     }
 
     var body: some View {
@@ -534,13 +546,24 @@ struct SaveMediaView: View {
                         guard let url = URL(string: draft.address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
                             message = "HTTPSのURLを入力してください。"; return
                         }
-                        let value = draft, destination = folder, allowed = confirmed, compact = quality.wrappedValue
-                        dismiss()
-                        library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed, compact: compact, pageTitle: value.suggestion)
+                        if library.isQueued(url) {
+                            message = "この動画はダウンロード中または待機中です。"
+                        } else if let warning = library.duplicateWarning(source: url, name: draft.name, pageTitle: draft.suggestion) {
+                            duplicateMessage = warning
+                            showingDuplicate = true
+                        } else {
+                            submit()
+                        }
                     }
-                    .disabled(duplicateRetry || library.localOperation || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(submitted || library.localOperation || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("saveMedia")
                 }
+            }
+            .alert("もう一度ダウンロードしますか？", isPresented: $showingDuplicate) {
+                Button("キャンセル", role: .cancel) {}
+                Button("別ファイルとして保存") { submit() }
+            } message: {
+                Text(duplicateMessage + "\n\n保存済みのファイルは上書きされません。")
             }
             .alert("新規フォルダ", isPresented: $createFolder) {
                 TextField("フォルダ名", text: $folderName)
