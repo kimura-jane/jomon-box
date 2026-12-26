@@ -3,6 +3,47 @@ import XCTest
 final class DiagnosticsTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false }
 
+    private enum Screen: String {
+        case files = "ファイル", browser = "ブラウザ", settings = "設定"
+
+        func marker(in app: XCUIApplication) -> XCUIElement {
+            switch self {
+            case .files: return app.buttons["fileSort"]
+            case .browser: return app.textFields["browserAddress"]
+            case .settings: return app.buttons["wifiOnlyDownloads"]
+            }
+        }
+
+        func tab(in app: XCUIApplication) -> XCUIElement {
+            // The simulator may expose a different container or control type.
+            let label = NSPredicate(format: "label == %@", rawValue)
+            let scoped = app.tabBars.descendants(matching: .any).matching(label).firstMatch
+            if scoped.exists { return scoped }
+            let controls = NSPredicate(format: "label == %@ AND (elementType == %ld OR elementType == %ld)",
+                                       rawValue, Int(XCUIElement.ElementType.button.rawValue),
+                                       Int(XCUIElement.ElementType.popUpButton.rawValue))
+            return app.descendants(matching: .any).matching(controls).firstMatch
+        }
+    }
+
+    private func selectScreen(_ screen: Screen, in app: XCUIApplication,
+                              file: StaticString = #filePath, line: UInt = #line) {
+        let target = screen.marker(in: app)
+        // After relaunch the app restores its last tab. A second tap is unnecessary.
+        if target.exists && target.isHittable { return }
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if target.exists && target.isHittable { return true }
+            let tab = screen.tab(in: app)
+            return tab.exists && tab.isHittable
+        }, object: app)
+        guard XCTWaiter.wait(for: [ready], timeout: 20) == .completed else {
+            XCTFail("Tab unavailable: \(screen.rawValue)\n\(app.debugDescription)", file: file, line: line)
+            return
+        }
+        if !target.exists || !target.isHittable { screen.tab(in: app).tap() }
+        XCTAssertTrue(target.waitForExistence(timeout: 15), app.debugDescription, file: file, line: line)
+    }
+
     private func confirmPermission(_ app: XCUIApplication) {
         let permission = app.buttons["permissionConfirm"]
         XCTAssertTrue(permission.waitForExistence(timeout: 10))
@@ -18,7 +59,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 10), .completed)
     }
     private func enterAddress(_ app: XCUIApplication, _ url: String) {
-        app.tabBars.buttons["ブラウザ"].tap()
+        selectScreen(.browser, in: app)
         let address = app.textFields["browserAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["URLから保存"].exists)
@@ -49,7 +90,7 @@ final class DiagnosticsTests: XCTestCase {
     func testSavingDuplicateCanCancelOrKeepBoth() throws {
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
         let wasOn = wifi.value as? String == "オン"
@@ -57,7 +98,7 @@ final class DiagnosticsTests: XCTestCase {
         let name = "Copy-" + String(UUID().uuidString.prefix(8))
         for attempt in 0...1 {
             if attempt == 1 {
-                app.tabBars.buttons["ブラウザ"].tap()
+                selectScreen(.browser, in: app)
                 app.buttons["保存履歴"].tap()
                 app.navigationBars["保存履歴"].buttons["消去"].tap()
                 app.alerts.firstMatch.buttons["消去"].tap()
@@ -86,14 +127,14 @@ final class DiagnosticsTests: XCTestCase {
             let status = app.staticTexts["saveStatus"]
             let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
             XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed)
-            app.tabBars.buttons["ファイル"].tap()
+            selectScreen(.files, in: app)
             XCTAssertTrue(app.buttons["mediaFile-" + name + ".mp4"].waitForExistence(timeout: 10))
             if attempt == 1 {
                 XCTAssertTrue(app.buttons["mediaFile-1-" + name + ".mp4"].waitForExistence(timeout: 10))
             }
         }
         if wasOn {
-            app.tabBars.buttons["設定"].tap()
+            selectScreen(.settings, in: app)
             wifi.tap()
         }
     }
@@ -123,7 +164,7 @@ final class DiagnosticsTests: XCTestCase {
         let status = app.staticTexts["saveStatus"]
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed, status.exists ? status.label : "No status")
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         let stored = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "mediaFile-sample-", ".mp4")).firstMatch
         if !stored.exists { app.swipeUp() }
         XCTAssertTrue(stored.waitForExistence(timeout: 10))
@@ -201,7 +242,7 @@ final class DiagnosticsTests: XCTestCase {
     func testBrowserPrefillsCurrentPageAndFolder() throws {
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["ブラウザ"].tap()
+        selectScreen(.browser, in: app)
         let address = app.textFields["browserAddress"]
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         replaceAddress(app, address: address, with: "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md")
@@ -244,7 +285,7 @@ final class DiagnosticsTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["YouTube"].waitForExistence(timeout: 10))
         XCTAssertTrue(["", "URL・検索"].contains(address.value as? String ?? ""), app.debugDescription)
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "folder-Test-")).firstMatch.waitForExistence(timeout: 10))
     }
 
@@ -267,7 +308,7 @@ final class DiagnosticsTests: XCTestCase {
         let status = app.staticTexts["saveStatus"]
         let complete = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 90), .completed)
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         let savedFolder = app.buttons["folder-" + folderName]
         XCTAssertTrue(savedFolder.waitForExistence(timeout: 10))
         savedFolder.tap()
@@ -292,7 +333,7 @@ final class DiagnosticsTests: XCTestCase {
     func testLibraryPreferences() throws {
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         let sort = app.buttons["fileSort"]
         XCTAssertTrue(sort.waitForExistence(timeout: 10))
         sort.tap()
@@ -302,7 +343,7 @@ final class DiagnosticsTests: XCTestCase {
         app.buttons["容量（大きい順）"].tap()
         let chosen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "容量（大きい順）"), object: sort)
         XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: 10), .completed)
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
         if wifi.value as? String == "オン" { wifi.tap() }
@@ -314,7 +355,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(wifi.value as? String, "オン")
         wifi.tap()
         XCTAssertEqual(wifi.value as? String, "オフ")
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         XCTAssertTrue(sort.waitForExistence(timeout: 10))
         XCTAssertEqual(sort.value as? String, "容量（大きい順）")
         sort.tap()
@@ -324,7 +365,7 @@ final class DiagnosticsTests: XCTestCase {
     func testFailedDownloadReopensOriginalSource() throws {
         let app = XCUIApplication()
         app.launch()
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
         let wasOn = wifi.value as? String == "オン"
@@ -355,7 +396,7 @@ final class DiagnosticsTests: XCTestCase {
         confirmPermission(app)
         app.buttons["キャンセル"].tap()
         if wasOn {
-            app.tabBars.buttons["設定"].tap()
+            selectScreen(.settings, in: app)
             wifi.tap()
         }
     }
@@ -364,7 +405,7 @@ final class DiagnosticsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"
         app.launch()
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
         let wasOff = wifi.value as? String == "オフ"
@@ -378,7 +419,7 @@ final class DiagnosticsTests: XCTestCase {
             if attempt == 1 {
                 app.terminate()
                 app.launch()
-                app.tabBars.buttons["ブラウザ"].tap()
+                selectScreen(.browser, in: app)
                 app.buttons["保存履歴"].tap()
                 let retry = app.buttons["retryDownload"].firstMatch
                 XCTAssertTrue(retry.waitForExistence(timeout: 10))
@@ -396,7 +437,7 @@ final class DiagnosticsTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 10), .completed)
         }
         if wasOff {
-            app.tabBars.buttons["設定"].tap()
+            selectScreen(.settings, in: app)
             wifi.tap()
         }
     }
@@ -405,7 +446,7 @@ final class DiagnosticsTests: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment["JOMONBOX_TEST_WIFI_UNAVAILABLE"] = "1"
         app.launch()
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         let wifi = app.buttons["wifiOnlyDownloads"]
         XCTAssertTrue(wifi.waitForExistence(timeout: 10))
         if wifi.value as? String == "オン" { wifi.tap() }
@@ -420,7 +461,7 @@ final class DiagnosticsTests: XCTestCase {
         let completed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 90), .completed)
 
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         wifi.tap()
         XCTAssertEqual(wifi.value as? String, "オン")
         openSample(app)
@@ -428,7 +469,7 @@ final class DiagnosticsTests: XCTestCase {
         acceptExistingSampleIfNeeded(app)
         let waiting = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Wi-Fi接続待ち"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 15), .completed)
-        app.tabBars.buttons["ファイル"].tap()
+        selectScreen(.files, in: app)
         let stored = app.buttons["mediaFile-" + name + ".mp4"]
         let actions = app.buttons["mediaActions-" + name + ".mp4"]
         if !actions.isHittable { app.swipeUp() }
@@ -443,12 +484,12 @@ final class DiagnosticsTests: XCTestCase {
         alert.buttons["削除"].tap()
         let removed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: stored)
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
-        app.tabBars.buttons["ブラウザ"].tap()
+        selectScreen(.browser, in: app)
         XCTAssertEqual(status.label, "Wi-Fi接続待ち")
         app.buttons["待機を取り消す"].tap()
         let cancelled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "ダウンロードを取り消しました"), object: status)
         XCTAssertEqual(XCTWaiter.wait(for: [cancelled], timeout: 10), .completed)
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         wifi.tap()
         XCTAssertEqual(wifi.value as? String, "オフ")
     }
@@ -456,10 +497,11 @@ final class DiagnosticsTests: XCTestCase {
     func testEmbeddedRuntime() throws {
         let app = XCUIApplication()
         app.launch()
-        XCTAssertTrue(app.tabBars.buttons["ファイル"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.tabBars.buttons["ブラウザ"].exists)
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+        XCTAssertTrue(Screen.files.tab(in: app).waitForExistence(timeout: 15))
+        XCTAssertTrue(Screen.browser.tab(in: app).exists)
         XCTAssertFalse(app.buttons["runDiagnostics"].exists)
-        app.tabBars.buttons["設定"].tap()
+        selectScreen(.settings, in: app)
         app.buttons["開発診断"].tap()
         let run = app.buttons["runDiagnostics"]
         XCTAssertTrue(run.waitForExistence(timeout: 15))
