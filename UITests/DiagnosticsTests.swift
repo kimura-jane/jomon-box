@@ -273,12 +273,17 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10))
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "https://raw.githubusercontent.com/kimura-jane/jomon-box/main/README.md"), object: address)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed)
+        // The address is restored before WebKit finishes navigation. Wait for the
+        // toolbar to settle so the tab button cannot shift during the tap.
+        let resumed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"),
+                                                object: app.buttons["再読み込み"])
+        XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 30), .completed, app.debugDescription)
         let tabs = app.buttons["browserTabs"]
         let tabsReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true AND hittable == true"), object: tabs)
         XCTAssertEqual(XCTWaiter.wait(for: [tabsReady], timeout: 15), .completed, app.debugDescription)
         tabs.tap()
         let close = app.buttons["このタブを閉じる"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(close.waitForExistence(timeout: 15), app.debugDescription)
         close.tap()
         XCTAssertTrue(app.buttons["YouTube"].waitForExistence(timeout: 10))
         app.terminate()
