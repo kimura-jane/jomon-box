@@ -330,6 +330,72 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 10), .completed)
     }
 
+    func testFolderDeletionAndEmptying() throws {
+        let app = XCUIApplication()
+        app.launch()
+        selectScreen(.settings, in: app)
+        let wifi = app.buttons["wifiOnlyDownloads"]
+        XCTAssertTrue(wifi.waitForExistence(timeout: 10))
+        let wasOn = wifi.value as? String == "オン"
+        if wasOn { wifi.tap() }
+        let suffix = String(UUID().uuidString.prefix(8))
+        for keep in [true, false] {
+            let name = (keep ? "A-Empty-" : "A-Remove-") + suffix
+            openSample(app)
+            app.buttons["新規フォルダ"].tap()
+            let input = app.alerts.textFields.firstMatch
+            XCTAssertTrue(input.waitForExistence(timeout: 10))
+            input.typeText(name)
+            app.alerts.buttons["作成"].tap()
+            app.buttons["saveMedia"].tap()
+            acceptExistingSampleIfNeeded(app)
+            let status = app.staticTexts["saveStatus"]
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "保存完了"), object: status)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 90), .completed)
+            selectScreen(.files, in: app)
+            let row = app.buttons["folder-" + name]
+            let actions = app.buttons["folderActions-" + name]
+            let option = keep ? "中身だけ削除" : "フォルダごと削除"
+            let alert = app.alerts[option + "しますか？"]
+            for cancel in [true, false] {
+                XCTAssertTrue(actions.waitForExistence(timeout: 10))
+                actions.tap()
+                let item = app.buttons[option].firstMatch
+                XCTAssertTrue(item.waitForExistence(timeout: 10))
+                item.tap()
+                XCTAssertTrue(alert.waitForExistence(timeout: 10))
+                let message = NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", name, "1件")
+                XCTAssertTrue(alert.staticTexts.matching(message).firstMatch.exists)
+                alert.buttons[cancel ? "キャンセル" : "削除"].tap()
+                if cancel { XCTAssertTrue(row.exists) }
+            }
+            if keep {
+                XCTAssertTrue(row.exists)
+                row.tap()
+                XCTAssertTrue(app.staticTexts["ファイルがありません"].waitForExistence(timeout: 10))
+                app.navigationBars.buttons["ファイル"].firstMatch.tap()
+                XCTAssertTrue(actions.waitForExistence(timeout: 10))
+                actions.tap()
+                app.buttons["フォルダごと削除"].firstMatch.tap()
+                let empty = app.alerts["フォルダごと削除しますか？"]
+                XCTAssertTrue(empty.waitForExistence(timeout: 10))
+                empty.buttons["削除"].tap()
+            }
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 10), .completed)
+        }
+        app.terminate()
+        app.launch()
+        selectScreen(.files, in: app)
+        for prefix in ["A-Empty-", "A-Remove-"] {
+            XCTAssertFalse(app.buttons["folder-" + prefix + suffix].exists)
+        }
+        if wasOn {
+            selectScreen(.settings, in: app)
+            wifi.tap()
+        }
+    }
+
     func testLibraryPreferences() throws {
         let app = XCUIApplication()
         app.launch()

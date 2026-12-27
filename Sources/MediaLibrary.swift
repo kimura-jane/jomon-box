@@ -3,6 +3,7 @@ import AVKit
 import UniformTypeIdentifiers
 import UIKit
 import Network
+import Darwin
 
 struct DownloadRecord: Identifiable, Codable {
     var id = UUID()
@@ -343,10 +344,149 @@ struct DownloadRecord: Identifiable, Codable {
         return errors
     }
 
+    struct FolderDeletion: Equatable {
+        let name: String
+        let directoryID: UInt64
+        let entries: [String: UInt64]
+        let keepFolder: Bool
+    }
+
+    func folderInUse(_ name: String) -> Bool {
+        localOperation || (active + waiting).contains { $0.folder == name }
+    }
+
+    func inspectFolder(_ name: String, keepFolder: Bool) throws -> FolderDeletion {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              folders.contains(name) else { throw MediaDownloadError(message: "フォルダが見つかりません。") }
+        guard !folderInUse(name) else {
+            throw MediaDownloadError(message: "保存や処理が終わってから削除してください。")
+        }
+        let target = try directory(name)
+        func identity(_ url: URL, type: FileAttributeType) throws -> UInt64 {
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            guard (attributes[.type] as? FileAttributeType) == type,
+                  let number = attributes[.systemFileNumber] as? NSNumber else {
+                throw MediaDownloadError(message: "フォルダの内容を確認できません。")
+            }
+            return number.uint64Value
+        }
+        let id = try identity(target, type: .typeDirectory)
+        let items = try fm.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+        let known = Set(files(in: name).map(\.lastPathComponent))
+        var entries: [String: UInt64] = [:]
+        for item in items {
+            let key = item.lastPathComponent
+            guard known.contains(key), entries[key] == nil else {
+                throw MediaDownloadError(message: "一覧にない項目が含まれているため、一括削除できません。")
+            }
+            entries[key] = try identity(item, type: .typeRegular)
+        }
+        guard entries.count == known.count else {
+            throw MediaDownloadError(message: "内容が変わりました。もう一度確認してください。")
+        }
+        return FolderDeletion(name: name, directoryID: id, entries: entries, keepFolder: keepFolder)
+    }
+
+    func deleteFolder(_ plan: FolderDeletion) throws {
+        defer { refresh() }
+        let current = try inspectFolder(plan.name, keepFolder: plan.keepFolder)
+        guard current == plan else {
+            throw MediaDownloadError(message: "確認後に内容が変わったため、削除を中止しました。")
+        }
+        let target = try directory(plan.name)
+        // Never recursively delete unexpected items, even if new files arrive during removal.
+        for key in plan.entries.keys {
+            let file = target.appendingPathComponent(key)
+            guard unlink(file.path) == 0 else {
+                throw MediaDownloadError(message: "削除を完了できませんでした。残ったファイルを確認してください。")
+            }
+            VideoOptions.clearPlayback(file)
+        }
+        if !plan.keepFolder && rmdir(target.path) != 0 {
+            throw MediaDownloadError(message: "フォルダが残りました。中身を確認してください。")
+        }
+        status = plan.keepFolder ? "\(plan.entries.count)件のファイルを削除しました" : "フォルダを削除しました"
+    }
+
     func remove(_ file: URL) {
         guard !localOperation, files.contains(file) else { return }
         do { try fm.removeItem(at: file); VideoOptions.clearPlayback(file); refresh(); status = "削除しました" }
         catch { status = error.localizedDescription }
+    }
+}
+
+private struct FolderRow: View {
+    @ObservedObject var library: MediaLibrary
+    let name: String
+    let open: () -> Void
+    @State private var options = false
+    @State private var plan: MediaLibrary.FolderDeletion?
+    @State private var confirming = false
+    @State private var errorMessage = ""
+    @State private var failed = false
+
+    private func prepare(keepFolder: Bool) {
+        do {
+            plan = try library.inspectFolder(name, keepFolder: keepFolder)
+            confirming = true
+        } catch {
+            errorMessage = error.localizedDescription
+            failed = true
+            library.refresh()
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder").font(.title2).foregroundStyle(Color.accentColor)
+                    Text(name).foregroundStyle(.primary)
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+            .accessibilityIdentifier("folder-" + name)
+            Button { options = true } label: {
+                Image(systemName: "ellipsis").font(.title3)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name)のフォルダ操作")
+            .accessibilityIdentifier("folderActions-" + name)
+            .confirmationDialog(name, isPresented: $options, titleVisibility: .visible) {
+                Button("中身だけ削除", role: .destructive) { prepare(keepFolder: true) }
+                    .disabled(library.files(in: name).isEmpty || library.folderInUse(name))
+                Button("フォルダごと削除", role: .destructive) { prepare(keepFolder: false) }
+                    .disabled(library.folderInUse(name))
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                if library.folderInUse(name) { Text("保存や処理が終わってから削除できます。") }
+            }
+        }
+        .alert(plan?.keepFolder == true ? "中身だけ削除しますか？" : "フォルダごと削除しますか？",
+               isPresented: $confirming, presenting: plan) { selected in
+            Button("削除", role: .destructive) {
+                do { try library.deleteFolder(selected) }
+                catch { errorMessage = error.localizedDescription; failed = true }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { selected in
+            let count = selected.entries.count
+            if selected.keepFolder {
+                Text("「\(name)」内の\(count)件を削除します。フォルダは残ります。この操作は取り消せません。")
+            } else if count == 0 {
+                Text("空のフォルダ「\(name)」を削除します。")
+            } else {
+                Text("「\(name)」と中のファイル\(count)件を削除します。この操作は取り消せません。")
+            }
+        }
+        .alert("削除できませんでした", isPresented: $failed) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(errorMessage) }
     }
 }
 
@@ -382,18 +522,7 @@ struct FilesView: View {
             if folder.isEmpty && !library.folders.isEmpty {
                 Section("フォルダ") {
                     ForEach(library.folders, id: \.self) { name in
-                        Button { folder = name } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder").font(.title2).foregroundStyle(Color.accentColor)
-                                Text(name).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(name)
-                        .accessibilityIdentifier("folder-" + name)
+                        FolderRow(library: library, name: name) { folder = name }
                     }
                 }
             }
