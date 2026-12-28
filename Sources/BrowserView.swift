@@ -275,6 +275,7 @@ struct SaveDraft: Identifiable {
     var address = ""
     var name = ""
     var suggestion = ""
+    var retry: DownloadRecord.Request? = nil
 }
 
 struct ActiveBrowser: View {
@@ -288,6 +289,7 @@ struct ActiveBrowser: View {
     @State private var address = ""
     @State private var draft: SaveDraft?
     @State private var showingHistory = false
+    @State private var pendingRetry: SaveDraft?
     @State private var showingTabs = false
     @FocusState private var addressFocused: Bool
 
@@ -394,11 +396,21 @@ struct ActiveBrowser: View {
         .onAppear { page.resume(); address = page.url?.absoluteString ?? page.saved.url?.absoluteString ?? "" }
         .onChange(of: page.url) { url in if !addressFocused { address = url?.absoluteString ?? "" } }
         .onChange(of: page.offeredURL) { url in
-            if let url, !library.localOperation, draft == nil { draft = SaveDraft(address: url.absoluteString) }
+            if let url, !library.localOperation, !showingHistory, pendingRetry == nil, draft == nil { draft = SaveDraft(address: url.absoluteString) }
             page.offeredURL = nil
         }
         .sheet(item: $draft) { value in SaveMediaView(library: library, draft: value) }
-        .sheet(isPresented: $showingHistory) { DownloadHistoryView(library: library) }
+        .sheet(isPresented: $showingHistory, onDismiss: {
+            if let pendingRetry {
+                draft = pendingRetry
+                self.pendingRetry = nil
+            }
+        }) {
+            DownloadHistoryView(library: library) { request, title in
+                pendingRetry = SaveDraft(address: request.source.absoluteString, name: request.name, suggestion: title, retry: request)
+                showingHistory = false
+            }
+        }
         .sheet(isPresented: $showingTabs) {
             NavigationStack {
                 List {
@@ -450,6 +462,30 @@ struct SaveMediaView: View {
     @State private var folderName = ""
     @FocusState private var focusedField: String?
 
+    private var quality: Binding<Bool> {
+        Binding(get: { draft.retry?.compact ?? compactVideo }, set: { value in
+            if draft.retry != nil { draft.retry?.compact = value }
+            else { compactVideo = value }
+        })
+    }
+
+    @State private var duplicateMessage = ""
+    @State private var showingDuplicate = false
+    @State private var submitted = false
+
+    private func submit() {
+        guard !submitted, confirmed, !library.localOperation,
+              let url = URL(string: draft.address) else { return }
+        guard !library.isQueued(url) else {
+            message = "この動画はダウンロード中または待機中です。"
+            return
+        }
+        submitted = true
+        library.save(address: draft.address, name: draft.name, folder: folder, confirmed: confirmed,
+                     compact: quality.wrappedValue, pageTitle: draft.suggestion)
+        dismiss()
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -467,7 +503,7 @@ struct SaveMediaView: View {
                         }
                     }
                     if let source = URL(string: draft.address), MediaDownload.isPost(source) {
-                        Picker("画質", selection: $compactVideo) {
+                        Picker("画質", selection: quality) {
                             Text("速度優先（360p優先）").tag(true)
                             Text("従来の画質").tag(false)
                         }
@@ -510,13 +546,24 @@ struct SaveMediaView: View {
                         guard let url = URL(string: draft.address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
                             message = "HTTPSのURLを入力してください。"; return
                         }
-                        let value = draft, destination = folder, allowed = confirmed, compact = compactVideo
-                        dismiss()
-                        library.save(address: value.address, name: value.name, folder: destination, confirmed: allowed, compact: compact)
+                        if library.isQueued(url) {
+                            message = "この動画はダウンロード中または待機中です。"
+                        } else if let warning = library.duplicateWarning(source: url, name: draft.name, pageTitle: draft.suggestion) {
+                            duplicateMessage = warning
+                            showingDuplicate = true
+                        } else {
+                            submit()
+                        }
                     }
-                    .disabled(library.localOperation || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(submitted || library.localOperation || !confirmed || draft.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("saveMedia")
                 }
+            }
+            .alert("もう一度ダウンロードしますか？", isPresented: $showingDuplicate) {
+                Button("キャンセル", role: .cancel) {}
+                Button("別ファイルとして保存") { submit() }
+            } message: {
+                Text(duplicateMessage + "\n\n保存済みのファイルは上書きされません。")
             }
             .alert("新規フォルダ", isPresented: $createFolder) {
                 TextField("フォルダ名", text: $folderName)
@@ -528,17 +575,31 @@ struct SaveMediaView: View {
                 }
                 Button("キャンセル", role: .cancel) {}
             }
-        }.onAppear { library.refresh() }
+        }.onAppear {
+            library.refresh()
+            if let retry = draft.retry, !retry.folder.isEmpty {
+                if library.folders.contains(retry.folder) { folder = retry.folder }
+                else { message = "前回のフォルダがありません。保存先を確認してください。" }
+            }
+        }
     }
 }
 
 struct DownloadHistoryView: View {
     @ObservedObject var library: MediaLibrary
     @Environment(\.dismiss) private var dismiss
+    let retry: (DownloadRecord.Request, String) -> Void
     @State private var clear = false
     var body: some View {
         NavigationStack {
             List {
+                if !library.history.isEmpty {
+                    NavigationLink {
+                        SaveReportView(report: SaveReport(library.history))
+                    } label: {
+                        Label("保存の診断", systemImage: "chart.bar")
+                    }.accessibilityIdentifier("openSaveReport")
+                }
                 if library.history.isEmpty { Text("保存履歴はありません").foregroundStyle(.secondary) }
                 ForEach(library.history) { record in
                     VStack(alignment: .leading, spacing: 5) {
@@ -546,7 +607,32 @@ struct DownloadHistoryView: View {
                         HStack {
                             Text(record.result).foregroundStyle(record.result == "完了" ? Color.secondary : Color.red)
                             Text(record.date, style: .date).foregroundStyle(.secondary)
+                            Text(record.date, style: .time).foregroundStyle(.secondary)
                         }.font(.caption)
+                        if let issue = record.issue {
+                            Text("\(issue.rawValue)　\(issue.label)").font(.footnote.weight(.medium))
+                        }
+                        if let retries = record.retries, !retries.isEmpty {
+                            Text(record.result == "完了" ? "自動復旧（再試行\(retries.count)回）" : "再試行\(retries.count)回")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let reason = record.failure {
+                            Text(reason).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if let request = record.request, MediaDownload.isHTTPS(request.source) {
+                            let queued = library.isQueued(request.source)
+                            Button {
+                                retry(request, record.name)
+                            } label: {
+                                Label(queued ? "ダウンロード中・待機中" : "再ダウンロード", systemImage: "arrow.clockwise")
+                                    .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(queued || library.localOperation)
+                            .accessibilityIdentifier("retryDownload")
+                        } else {
+                            Text("元のURLが記録されていません").font(.caption).foregroundStyle(.secondary)
+                        }
                         if let timing = record.timing {
                             DisclosureGroup("所要時間") {
                                 Text(timing).font(.caption.monospacedDigit())
@@ -565,7 +651,7 @@ struct DownloadHistoryView: View {
             .alert("履歴を消去しますか？", isPresented: $clear) {
                 Button("消去", role: .destructive) { library.clearHistory() }
                 Button("キャンセル", role: .cancel) {}
-            } message: { Text("保存済みファイルは削除されません。") }
+            } message: { Text("再ダウンロード用のURLも消去します。保存済みファイルは削除されません。") }
         }
     }
 }

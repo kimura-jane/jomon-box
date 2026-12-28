@@ -3,6 +3,7 @@ import AVKit
 import UniformTypeIdentifiers
 import UIKit
 import Network
+import Darwin
 
 struct DownloadRecord: Identifiable, Codable {
     var id = UUID()
@@ -10,6 +11,18 @@ struct DownloadRecord: Identifiable, Codable {
     let result: String
     let date: Date
     var timing: String? = nil
+    // Older records did not retain the original request.
+    var request: Request? = nil
+    var failure: String? = nil
+    var issue: SaveIssue? = nil
+    var retries: [SaveIssue]? = nil
+
+    struct Request: Codable {
+        let source: URL
+        let name: String
+        let folder: String
+        var compact: Bool
+    }
 }
 
 @MainActor final class MediaLibrary: ObservableObject {
@@ -22,6 +35,7 @@ struct DownloadRecord: Identifiable, Codable {
         let folder: String
         let compact: Bool
         let wifiOnly: Bool
+        let pageTitle: String
         let progress = DownloadProgress()
         var label: String { name.isEmpty ? (url.lastPathComponent.isEmpty ? url.host ?? "動画・音声" : url.lastPathComponent) : name }
     }
@@ -121,8 +135,57 @@ struct DownloadRecord: Identifiable, Codable {
 
     func report(_ message: String) { status = message }
 
-    private func record(_ name: String, _ result: String, timing: String) {
-        history.insert(DownloadRecord(name: name, result: result, date: Date(), timing: timing), at: 0)
+    func isQueued(_ source: URL) -> Bool {
+        let key = MediaDownload.videoKey(source)
+        return (active + waiting).contains { MediaDownload.videoKey($0.url) == key }
+    }
+
+    func duplicateWarning(source: URL, name: String, pageTitle: String) -> String? {
+        let key = MediaDownload.videoKey(source)
+        let digest = SaveIdentity.digest(source)
+        if let match = files.first(where: { SaveIdentity.read($0) == digest }) {
+            return "同じ動画が保存されています。\n\(match.lastPathComponent)"
+        }
+        // A deleted file must not trigger an alert just because its history remains.
+        let savedNames = Set(history.compactMap { record -> String? in
+            guard record.result == "完了", let request = record.request,
+                  MediaDownload.videoKey(request.source) == key else { return nil }
+            return record.name
+        })
+        if let match = files.first(where: { savedNames.contains($0.lastPathComponent) && SaveIdentity.read($0) == nil }) {
+            return "同じURLまたは動画IDの保存履歴と一致するファイルがあります。\n\(match.lastPathComponent)"
+        }
+        var candidates = Set<String>()
+        if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            candidates.insert(MediaDownload.stem(name, explicit: true).lowercased())
+        }
+        if MediaDownload.isPost(source) {
+            let title = pageTitle.replacingOccurrences(of: #"^\(\d+\)\s+"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+[-–—]\s+YouTube\s*$"#, with: "", options: .regularExpression)
+            if !title.isEmpty && title != "YouTube" { candidates.insert(MediaFilename.clean(title).lowercased()) }
+        } else if !source.lastPathComponent.isEmpty {
+            candidates.insert(MediaFilename.clean(source.deletingPathExtension().lastPathComponent).lowercased())
+        }
+        for file in files {
+            let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+            let base = stem.replacingOccurrences(of: #" \([0-9]+\)$|-[a-f0-9]{8}$"#, with: "", options: .regularExpression)
+            if candidates.contains(stem) || candidates.contains(base) ||
+                candidates.contains(stem.replacingOccurrences(of: #"^[1-9][0-9]*-"#, with: "", options: .regularExpression)) {
+                return "同じタイトルまたはファイル名の候補があります。\n\(file.lastPathComponent)"
+            }
+        }
+        return nil
+    }
+
+    private func record(_ job: Job, _ result: String, savedName: String? = nil, failure: String? = nil, issue: SaveIssue? = nil) {
+        // Resolve the page again on retry. Never cache the resolver's temporary links.
+        let request = DownloadRecord.Request(source: job.url, name: job.name, folder: job.folder, compact: job.compact)
+        let title = job.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallback = title.isEmpty ? (job.url.host ?? "動画・音声") : String(title.prefix(250))
+        let name = savedName ?? (job.name.isEmpty ? fallback : job.name)
+        history.insert(DownloadRecord(name: name, result: result, date: Date(),
+                                      timing: job.progress.summary(), request: request, failure: failure,
+                                      issue: issue, retries: job.progress.retries.events), at: 0)
         history = Array(history.prefix(100))
         persistHistory()
     }
@@ -136,14 +199,18 @@ struct DownloadRecord: Identifiable, Codable {
         persistHistory()
     }
 
-    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool) {
+    func save(address: String, name: String, folder: String, confirmed: Bool, compact: Bool, pageTitle: String = "") {
         guard !localOperation, confirmed else { return }
         guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)), MediaDownload.isHTTPS(url) else {
             status = "HTTPSのURLを入力してください。"
             return
         }
+        guard !isQueued(url) else {
+            status = "この動画はダウンロード中または待機中です。"
+            return
+        }
         if active.isEmpty { failures = 0 }
-        let job = Job(url: url, name: name, folder: folder, compact: compact, wifiOnly: wifiOnly)
+        let job = Job(url: url, name: name, folder: folder, compact: compact, wifiOnly: wifiOnly, pageTitle: pageTitle)
         if let next = queue.enqueue(job) { start(next) }
     }
 
@@ -173,15 +240,25 @@ struct DownloadRecord: Identifiable, Codable {
                 }
             }
             try Task.checkCancellation()
-            let saved = try await MediaDownload.save(input: job.url, folder: directory(job.folder), preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
+            guard let destination = try? directory(job.folder) else {
+                status = "E402　保存先フォルダが見つかりません。"
+                failures += 1
+                record(job, "失敗", failure: status, issue: .write)
+                return
+            }
+            let saved = try await MediaDownload.save(input: job.url, folder: destination, preferredName: job.name, compact: job.compact, wifiOnly: job.wifiOnly, progress: progress)
+            SaveIdentity.write(job.url, to: saved)
             refresh()
             status = "保存完了"
-            record(saved.lastPathComponent, "完了", timing: progress.summary())
+            record(job, "完了", savedName: saved.lastPathComponent)
         } catch is CancellationError {
             status = "ダウンロードを取り消しました"
-            record(job.label, "取消", timing: progress.summary())
+            record(job, "取消")
         } catch {
-            if job.wifiOnly && !wifiAvailable {
+            let issue = SaveIssue.classify(error, phase: progress.snapshot().phase)
+            if issue == .space {
+                status = "空き容量が不足しています。容量を確保してから再度お試しください。"
+            } else if job.wifiOnly && !wifiAvailable && issue == .disconnected {
                 status = "Wi-Fi接続が切れました。再度お試しください。"
             } else if (error as? URLError)?.code == .timedOut {
                 status = "通信がタイムアウトしました。もう一度お試しください。"
@@ -189,7 +266,9 @@ struct DownloadRecord: Identifiable, Codable {
                 status = error.localizedDescription
             }
             failures += 1
-            record(job.name.isEmpty ? "動画・音声" : job.name, "失敗", timing: progress.summary())
+            let reason = status.replacingOccurrences(of: #"(?i)https?://[^\s]+"#, with: "（URL省略）", options: .regularExpression)
+            record(job, "失敗", failure: String(reason.prefix(300)), issue: issue)
+            status = "\(issue.rawValue)　\(status)"
         }
     }
 
@@ -265,10 +344,149 @@ struct DownloadRecord: Identifiable, Codable {
         return errors
     }
 
+    struct FolderDeletion: Equatable {
+        let name: String
+        let directoryID: UInt64
+        let entries: [String: UInt64]
+        let keepFolder: Bool
+    }
+
+    func folderInUse(_ name: String) -> Bool {
+        localOperation || (active + waiting).contains { $0.folder == name }
+    }
+
+    func inspectFolder(_ name: String, keepFolder: Bool) throws -> FolderDeletion {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              folders.contains(name) else { throw MediaDownloadError(message: "フォルダが見つかりません。") }
+        guard !folderInUse(name) else {
+            throw MediaDownloadError(message: "保存や処理が終わってから削除してください。")
+        }
+        let target = try directory(name)
+        func identity(_ url: URL, type: FileAttributeType) throws -> UInt64 {
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            guard (attributes[.type] as? FileAttributeType) == type,
+                  let number = attributes[.systemFileNumber] as? NSNumber else {
+                throw MediaDownloadError(message: "フォルダの内容を確認できません。")
+            }
+            return number.uint64Value
+        }
+        let id = try identity(target, type: .typeDirectory)
+        let items = try fm.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)
+        let known = Set(files(in: name).map(\.lastPathComponent))
+        var entries: [String: UInt64] = [:]
+        for item in items {
+            let key = item.lastPathComponent
+            guard known.contains(key), entries[key] == nil else {
+                throw MediaDownloadError(message: "一覧にない項目が含まれているため、一括削除できません。")
+            }
+            entries[key] = try identity(item, type: .typeRegular)
+        }
+        guard entries.count == known.count else {
+            throw MediaDownloadError(message: "内容が変わりました。もう一度確認してください。")
+        }
+        return FolderDeletion(name: name, directoryID: id, entries: entries, keepFolder: keepFolder)
+    }
+
+    func deleteFolder(_ plan: FolderDeletion) throws {
+        defer { refresh() }
+        let current = try inspectFolder(plan.name, keepFolder: plan.keepFolder)
+        guard current == plan else {
+            throw MediaDownloadError(message: "確認後に内容が変わったため、削除を中止しました。")
+        }
+        let target = try directory(plan.name)
+        // Never recursively delete unexpected items, even if new files arrive during removal.
+        for key in plan.entries.keys {
+            let file = target.appendingPathComponent(key)
+            guard unlink(file.path) == 0 else {
+                throw MediaDownloadError(message: "削除を完了できませんでした。残ったファイルを確認してください。")
+            }
+            VideoOptions.clearPlayback(file)
+        }
+        if !plan.keepFolder && rmdir(target.path) != 0 {
+            throw MediaDownloadError(message: "フォルダが残りました。中身を確認してください。")
+        }
+        status = plan.keepFolder ? "\(plan.entries.count)件のファイルを削除しました" : "フォルダを削除しました"
+    }
+
     func remove(_ file: URL) {
         guard !localOperation, files.contains(file) else { return }
         do { try fm.removeItem(at: file); VideoOptions.clearPlayback(file); refresh(); status = "削除しました" }
         catch { status = error.localizedDescription }
+    }
+}
+
+private struct FolderRow: View {
+    @ObservedObject var library: MediaLibrary
+    let name: String
+    let open: () -> Void
+    @State private var options = false
+    @State private var plan: MediaLibrary.FolderDeletion?
+    @State private var confirming = false
+    @State private var errorMessage = ""
+    @State private var failed = false
+
+    private func prepare(keepFolder: Bool) {
+        do {
+            plan = try library.inspectFolder(name, keepFolder: keepFolder)
+            confirming = true
+        } catch {
+            errorMessage = error.localizedDescription
+            failed = true
+            library.refresh()
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: open) {
+                HStack(spacing: 12) {
+                    Image(systemName: "folder").font(.title2).foregroundStyle(Color.accentColor)
+                    Text(name).foregroundStyle(.primary)
+                    Spacer()
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(name)
+            .accessibilityIdentifier("folder-" + name)
+            Button { options = true } label: {
+                Image(systemName: "ellipsis").font(.title3)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name)のフォルダ操作")
+            .accessibilityIdentifier("folderActions-" + name)
+            .confirmationDialog(name, isPresented: $options, titleVisibility: .visible) {
+                Button("中身だけ削除", role: .destructive) { prepare(keepFolder: true) }
+                    .disabled(library.files(in: name).isEmpty || library.folderInUse(name))
+                Button("フォルダごと削除", role: .destructive) { prepare(keepFolder: false) }
+                    .disabled(library.folderInUse(name))
+                Button("キャンセル", role: .cancel) {}
+            } message: {
+                if library.folderInUse(name) { Text("保存や処理が終わってから削除できます。") }
+            }
+        }
+        .alert(plan?.keepFolder == true ? "中身だけ削除しますか？" : "フォルダごと削除しますか？",
+               isPresented: $confirming, presenting: plan) { selected in
+            Button("削除", role: .destructive) {
+                do { try library.deleteFolder(selected) }
+                catch { errorMessage = error.localizedDescription; failed = true }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: { selected in
+            let count = selected.entries.count
+            if selected.keepFolder {
+                Text("「\(name)」内の\(count)件を削除します。フォルダは残ります。この操作は取り消せません。")
+            } else if count == 0 {
+                Text("空のフォルダ「\(name)」を削除します。")
+            } else {
+                Text("「\(name)」と中のファイル\(count)件を削除します。この操作は取り消せません。")
+            }
+        }
+        .alert("削除できませんでした", isPresented: $failed) {
+            Button("閉じる", role: .cancel) {}
+        } message: { Text(errorMessage) }
     }
 }
 
@@ -304,18 +522,7 @@ struct FilesView: View {
             if folder.isEmpty && !library.folders.isEmpty {
                 Section("フォルダ") {
                     ForEach(library.folders, id: \.self) { name in
-                        Button { folder = name } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder").font(.title2).foregroundStyle(Color.accentColor)
-                                Text(name).foregroundStyle(.primary)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(name)
-                        .accessibilityIdentifier("folder-" + name)
+                        FolderRow(library: library, name: name) { folder = name }
                     }
                 }
             }
