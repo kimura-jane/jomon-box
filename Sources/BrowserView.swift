@@ -1,6 +1,16 @@
 import SwiftUI
 import WebKit
 
+@MainActor enum BrowserData {
+    static let store = WKWebsiteDataStore.default()
+
+    static func clearCache() async {
+        // Preserve cookies and site storage, including authentication state.
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        await store.removeData(ofTypes: types, modifiedSince: .distantPast)
+    }
+}
+
 @MainActor final class BrowserPage: NSObject, ObservableObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     let id = UUID()
     let webView: WKWebView
@@ -34,7 +44,7 @@ import WebKit
 
     override init() {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        config.websiteDataStore = BrowserData.store
         config.allowsInlineMediaPlayback = true
         webView = WKWebView(frame: .zero, configuration: config)
         super.init()

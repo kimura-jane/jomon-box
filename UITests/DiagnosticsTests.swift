@@ -565,6 +565,26 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(wifi.value as? String, "オフ")
     }
 
+    func testBrowserCacheConfirmation() {
+        let app = XCUIApplication()
+        app.launch()
+        selectScreen(.settings, in: app)
+        let clear = app.buttons["clearBrowserCache"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 10))
+        clear.tap()
+        let prompt = app.alerts["キャッシュを削除しますか？"]
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.buttons["キャンセル"].tap()
+        XCTAssertTrue(clear.isEnabled)
+        clear.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.buttons["削除"].tap()
+        let done = app.alerts["キャッシュを削除しました"]
+        XCTAssertTrue(done.waitForExistence(timeout: 30))
+        done.buttons["OK"].tap()
+        XCTAssertTrue(clear.isEnabled)
+    }
+
     func testEmbeddedRuntime() throws {
         let app = XCUIApplication()
         app.launch()

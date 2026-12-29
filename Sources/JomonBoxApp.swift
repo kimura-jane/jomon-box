@@ -58,6 +58,7 @@ struct SettingsView: View {
             } footer: {
                 Text("新しく追加するダウンロードに適用します。Wi-Fiに接続するまで待機し、ファイル転送にはモバイルデータ通信を使用しません。")
             }
+            BrowserCacheSection()
             Section("情報") {
                 Link("プライバシーポリシー", destination: URL(string: "https://kimura-jane.github.io/jomon-box/privacy.html")!)
                 Link("お問い合わせ", destination: URL(string: "https://kimura-jane.github.io/jomon-box/support.html")!)
@@ -70,6 +71,49 @@ struct SettingsView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("設定")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct BrowserCacheSection: View {
+    @State private var confirming = false
+    @State private var clearing = false
+    @State private var finished = false
+
+    var body: some View {
+        Section {
+            Button {
+                confirming = true
+            } label: {
+                HStack {
+                    Text(clearing ? "削除中…" : "キャッシュを削除")
+                    if clearing { ProgressView() }
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("clearBrowserCache")
+            .disabled(clearing)
+            .alert("キャッシュを削除しますか？", isPresented: $confirming) {
+                Button("キャンセル", role: .cancel) {}
+                Button("削除", role: .destructive) {
+                    guard !clearing else { return }
+                    clearing = true
+                    Task { @MainActor in
+                        await BrowserData.clearCache()
+                        clearing = false
+                        finished = true
+                    }
+                }
+            } message: {
+                Text("一時保存した画像などを削除します。Cookie、開いているタブ、保存済みファイルは残ります。")
+            }
+            .alert("キャッシュを削除しました", isPresented: $finished) {
+                Button("OK") {}
+            }
+        } header: {
+            Text("ブラウザ")
+        } footer: {
+            Text("ログイン状態を保つため、Cookieなどをこの端末に保存します。")
+        }
     }
 }
 
